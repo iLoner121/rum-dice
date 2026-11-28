@@ -1,0 +1,73 @@
+name: Maintain release proposal
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Release candidate]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-proposal-main
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Wait for any merged release to be published
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          version=$(jq -er '.["."]' .release-please-manifest.json)
+          if [[ "$version" != "0.0.0" ]]; then
+            releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases")
+            if ! jq -e --arg tag "v$version" 'any(.[][]; .tag_name == $tag and (.draft | not))' <<<"$releases" >/dev/null; then
+              echo "Waiting for the approved release v$version to be published." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Check release App configuration
+        if: steps.pending.outputs.ready == 'true'
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          if [[ -z "$APP_ID" || -z "$APP_SLUG" || -z "$APP_KEY" ]]; then
+            echo "::error::Configure the repository-scoped Release PR App."
+            exit 1
+          fi
+      - name: Create the release App token
+        if: steps.pending.outputs.ready == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Confirm the App identity used by release CI
+        if: steps.pending.outputs.ready == 'true'
+        env:
+          EXPECTED_APP: ${{ vars.RELEASE_APP_SLUG }}
+          ACTUAL_APP: ${{ steps.app.outputs.app-slug }}
+        run: test "$EXPECTED_APP" = "$ACTUAL_APP"
+      - name: Update the pending Release PR
+        if: steps.pending.outputs.ready == 'true'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app.outputs.token }}
+          target-branch: main
+          skip-github-release: true
