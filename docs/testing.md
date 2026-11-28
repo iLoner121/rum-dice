@@ -9,7 +9,10 @@
 - **Pull request verification** 在面向 `main` 的每个 PR 上运行 Linux 完整回归。安装、升级、路径、文件锁、进程或平台相关改动须补受影响的原生检查。流水线按改动路径识别常见情形。评审者检查跨目录影响，按需加 `test:windows` 或 `test:macos` 标签。三个结果汇入固定名称的 `PR verification` 检查。新提交或标签变更重选平台。
 - **Main trial packages** 在 `main` 实际合入的 SHA 上运行 Linux 全量回归，包含独立文件的并发写入用例。通过后从 Linux 为三个 OS 的 x64 和 ARM64 目标生成试用 ZIP。ZIP 内 `package-info.json` 记录目标和提交。当前是依赖目标机 .NET 运行时的归档，跨平台产包只验证生成过程。应同时查看试用包所在提交的原生回归结果。
 - **Main native regression** 可从 `main` 手动选择 Windows、macOS 或两者，运行该次调用所选 `main` 提交的原生回归。失败显示在 Actions，不影响 Linux 验证后试用包的可用性。
-- **Release candidate** 从 `main` 手动运行，传入属于 `main` 历史的完整 SHA 和 `vMAJOR.MINOR.PATCH`。六个目标分别在对应系统及架构上运行完整回归、发布和解压验包。全部通过后才能启用草稿步骤，草稿附件使用这批已经验证的 ZIP 和校验文件。发布由维护者确认。首次演练保留 `draft=false`。
+- **Maintain release proposal** 在 `main` 更新后使用 Release Please 创建或刷新同一个发版 PR。每批按上次正式版以来最高级的变更计算一次版本，`fix` 升补丁，`feat` 升次版本，破坏兼容升主版本。没有既有正式 tag 时首个托管版本提议为 `v0.7.0`。已批准但未发出的版本会暂停下一轮提议。
+- **Release candidate** 在维护者合入机器人发版 PR 后，使用合并提交和已批准的 changelog。六个目标分别跑原生回归、产包和解压验包。全部通过后，用同一批归档及校验文件创建并发布 Release。失败时重跑同一 Actions 运行。保留手动入口，默认只验包，`draft=true` 可以生成草稿。
+
+机器人使用安装在本仓库的私有 GitHub App。配置 Actions 变量 `RELEASE_APP_ID`（App Client ID）和 `RELEASE_APP_SLUG`，以及密钥 `RELEASE_APP_PRIVATE_KEY`。App 安装只需要仓库内容及 PR 的写权限。由 App 创建的 PR 仍需经过普通 PR 门禁。未配置 App 时，自动提议会报告错误。
 
 正式发版依赖产品交付 T3 的安全配置模板、随包资源、`--version`、只读 `check --instance-dir` 与脱敏旧实例夹具 `tests/release/previous-instance/`。产品仍缺失这些验证入口时，流水线会拒绝创建草稿。迁移、备份恢复及真实环境的升级/回退属于 T22，安装器或自更新交付时须增加针对相应入口的验收。
 

@@ -1,5 +1,8 @@
 name: Release candidate
 on:
+  pull_request:
+    branches: [main]
+    types: [closed]
   workflow_dispatch:
     inputs:
       commit:
@@ -18,32 +21,46 @@ permissions:
   contents: read
 jobs:
   candidate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged &&
+      vars.RELEASE_APP_SLUG != '' &&
+      github.event.pull_request.user.login == format('{0}[bot]', vars.RELEASE_APP_SLUG) &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'release-please--branches--main')
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      version: ${{ steps.resolve.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Validate workflow ref and inputs
-        env:
-          SHA: ${{ inputs.commit }}
-          VERSION: ${{ inputs.version }}
-        shell: bash
-        run: |
-          [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - name: Check release baseline and fixture
+      - name: Resolve the approved commit and version
+        id: resolve
         env:
-          SHA: ${{ inputs.commit }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha || inputs.commit }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
         run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$SHA" HEAD
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            VERSION=$(python3 scripts/release_metadata.py "$SHA")
+          fi
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if ! git cat-file -e "$SHA:tests/release/previous-instance/AppSetting.json"; then
             echo "::error::Release requires the T3 offline launch and a sanitized previous-version instance fixture."
             exit 1
           fi
+          {
+            echo "commit=$SHA"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
 
   verify:
     name: Verify final archive (${{ matrix.rid }})
@@ -61,13 +78,13 @@ jobs:
           - {rid: osx-x64, runner: macos-15-intel, architecture: x64}
           - {rid: osx-arm64, runner: macos-15, architecture: arm64}
     env:
-      SHA: ${{ inputs.commit }}
-      VERSION: ${{ inputs.version }}
+      SHA: ${{ needs.candidate.outputs.commit }}
+      VERSION: ${{ needs.candidate.outputs.version }}
       RID: ${{ matrix.rid }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ needs.candidate.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -97,28 +114,38 @@ jobs:
           path: artifacts/verification/
           if-no-files-found: warn
 
-  draft:
-    if: inputs.draft
-    needs: verify
+  publish:
+    if: github.event_name == 'pull_request' || inputs.draft
+    needs: [candidate, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
-      group: release-draft-${{ inputs.version }}
+      group: release-draft-${{ needs.candidate.outputs.version }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      SHA: ${{ inputs.commit }}
-      VERSION: ${{ inputs.version }}
+      SHA: ${{ needs.candidate.outputs.commit }}
+      VERSION: ${{ needs.candidate.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: release-package-*
           path: release-assets
           merge-multiple: true
-      - name: Attach verified packages to a release draft
-        run: python3 scripts/draft_release.py release-assets "$VERSION" "$SHA"
+      - name: Attach verified packages and publish approved releases
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            notes="$RUNNER_TEMP/release-notes.md"
+            [[ "$(python3 scripts/release_metadata.py "$SHA" --notes "$notes")" == "$VERSION" ]]
+            python3 scripts/draft_release.py release-assets "$VERSION" "$SHA" --publish --notes "$notes"
+          else
+            python3 scripts/draft_release.py release-assets "$VERSION" "$SHA"
+          fi

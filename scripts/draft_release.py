@@ -1,10 +1,10 @@
-"""Attach the verified artifacts to a draft for the requested commit."""
+"""Attach verified artifacts and optionally publish the approved release."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 from zipfile import ZipFile
 
@@ -31,35 +31,62 @@ def check_assets(directory, version, commit):
     return archives + checksums
 
 
-def draft(directory, version, commit):
+def verify_existing_assets(release, assets):
+    expected = {path.name: path for path in assets}
+    existing = {asset["name"] for asset in release["assets"]}
+    if existing - expected.keys():
+        raise RuntimeError("The release has unexpected assets")
+    with tempfile.TemporaryDirectory() as temp:
+        for name in sorted(existing):
+            gh("release", "download", release["tag_name"], "--pattern", name, "--dir", temp)
+            if (Path(temp) / name).read_bytes() != expected[name].read_bytes():
+                raise RuntimeError(f"Release asset differs from the verified file: {name}")
+    return [path for path in assets if path.name not in existing]
+
+
+def draft(directory, version, commit, publish=False, notes=None):
     assets = check_assets(directory, version, commit)
+    releases = json.loads(gh("api", "repos/{owner}/{repo}/releases", "--paginate", "--slurp"))
+    matches = [release for page in releases for release in page if release["tag_name"] == version]
+    if len(matches) > 1:
+        raise RuntimeError(f"Multiple releases use {version}")
+    existing = matches[0] if matches else None
+    if existing and not existing["draft"]:
+        if not publish or gh("api", f"repos/{{owner}}/{{repo}}/commits/{version}", "--jq", ".sha").strip() != commit:
+            raise RuntimeError(f"Release {version} already exists")
+        if verify_existing_assets(existing, assets):
+            raise RuntimeError("The published release is missing verified assets")
+        return
     if gh("api", f"repos/{{owner}}/{{repo}}/git/matching-refs/tags/{version}",
           "--jq", f'.[] | select(.ref == "refs/tags/{version}") | .ref').strip():
         raise RuntimeError(f"Tag {version} already exists; refusing to reuse it")
-    releases = json.loads(gh("api", "repos/{owner}/{repo}/releases", "--paginate", "--slurp"))
-    matches = [release for page in releases for release in page if release["tag_name"] == version]
-    if not matches:
-        subprocess.run(["gh", "release", "create", version, "--target", commit, "--draft",
-                        "--generate-notes", *(str(path) for path in assets)], check=True)
-        return
-    if len(matches) != 1 or not matches[0]["draft"] or matches[0]["target_commitish"] != commit:
-        raise RuntimeError(f"Release {version} already exists with a different state or commit")
-    existing = {asset["name"] for asset in matches[0]["assets"]}
-    if existing - {path.name for path in assets}:
-        raise RuntimeError("The draft has unexpected assets")
-    with tempfile.TemporaryDirectory() as temp:
-        for path in assets:
-            if path.name in existing:
-                gh("release", "download", version, "--pattern", path.name, "--dir", temp)
-                if (Path(temp) / path.name).read_bytes() != path.read_bytes():
-                    raise RuntimeError(f"Draft asset differs from the verified file: {path.name}")
-        missing = [str(path) for path in assets if path.name not in existing]
+    if existing:
+        if existing["target_commitish"] != commit:
+            raise RuntimeError(f"Draft {version} points to a different commit")
+        missing = verify_existing_assets(existing, assets)
         if missing:
-            subprocess.run(["gh", "release", "upload", version, *missing], check=True)
+            gh("release", "upload", version, *(str(path) for path in missing))
+    else:
+        release_notes = ["--notes-file", str(notes)] if notes else ["--generate-notes"]
+        gh("release", "create", version, "--target", commit, "--draft", *release_notes,
+           *(str(path) for path in assets))
+    if publish:
+        gh("release", "edit", version, "--notes-file", str(notes), "--draft=false")
+        tagged_commit = gh("api", f"repos/{{owner}}/{{repo}}/commits/{version}", "--jq", ".sha").strip()
+        if tagged_commit != commit:
+            raise RuntimeError(f"The published tag {version} does not point to the approved commit")
 
 
 if __name__ == "__main__":
-    directory, version, commit = sys.argv[1:]
-    if not re.fullmatch(VERSION, version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise SystemExit("Expected vMAJOR.MINOR.PATCH and a full commit SHA")
-    draft(Path(directory), version, commit)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("commit")
+    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--notes", type=Path)
+    args = parser.parse_args()
+    if not re.fullmatch(VERSION, args.version) or not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        parser.error("Expected vMAJOR.MINOR.PATCH and a full commit SHA")
+    if args.publish and not args.notes:
+        parser.error("--publish requires the approved release notes")
+    draft(args.directory, args.version, args.commit, args.publish, args.notes)
