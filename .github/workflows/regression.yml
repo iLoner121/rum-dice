@@ -1,0 +1,33 @@
+name: Native regression
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: Regression
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and execute regression tests
+        run: python scripts/verify.py
+      - name: Preserve logs and test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-${{ inputs.os }}-${{ github.run_attempt }}
+          path: artifacts/verification/
+          if-no-files-found: error

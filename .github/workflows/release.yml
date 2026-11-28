@@ -1,0 +1,124 @@
+name: Release candidate
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA reachable from main
+        required: true
+        type: string
+      version:
+        description: Stable version (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      draft:
+        description: Create a GitHub Release draft after verification
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate workflow ref and inputs
+        env:
+          SHA: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release baseline and fixture
+        env:
+          SHA: ${{ inputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$SHA" HEAD
+          if ! git cat-file -e "$SHA:tests/release/previous-instance/AppSetting.json"; then
+            echo "::error::Release requires the T3 offline launch and a sanitized previous-version instance fixture."
+            exit 1
+          fi
+
+  verify:
+    name: Verify final archive (${{ matrix.rid }})
+    needs: candidate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rid: linux-x64, runner: ubuntu-24.04, architecture: x64}
+          - {rid: linux-arm64, runner: ubuntu-24.04-arm, architecture: arm64}
+          - {rid: win-x64, runner: windows-2025, architecture: x64}
+          - {rid: win-arm64, runner: windows-11-arm, architecture: arm64}
+          - {rid: osx-x64, runner: macos-15-intel, architecture: x64}
+          - {rid: osx-arm64, runner: macos-15, architecture: arm64}
+    env:
+      SHA: ${{ inputs.commit }}
+      VERSION: ${{ inputs.version }}
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.architecture }}
+      - run: python scripts/verify.py
+      - name: Package and verify the final archive
+        shell: bash
+        run: |
+          python scripts/package.py "$RID" --commit "$SHA" --version "$VERSION"
+          python scripts/check_release.py "artifacts/packages/RumDice-$VERSION-$RID.zip" \
+            --commit "$SHA" --version "$VERSION" --rid "$RID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-package-${{ matrix.rid }}
+          path: artifacts/packages/
+          if-no-files-found: error
+          overwrite: true
+      - name: Preserve regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-${{ matrix.rid }}-${{ github.run_attempt }}
+          path: artifacts/verification/
+          if-no-files-found: warn
+
+  draft:
+    if: inputs.draft
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-draft-${{ inputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ inputs.commit }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-package-*
+          path: release-assets
+          merge-multiple: true
+      - name: Attach verified packages to a release draft
+        run: python3 scripts/draft_release.py release-assets "$VERSION" "$SHA"

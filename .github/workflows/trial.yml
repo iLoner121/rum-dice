@@ -1,0 +1,37 @@
+name: Main trial packages
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    uses: ./.github/workflows/regression.yml
+    with:
+      os: ubuntu-latest
+
+  package:
+    name: Trial package (${{ matrix.rid }})
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [linux-x64, linux-arm64, win-x64, win-arm64, osx-x64, osx-arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/package.py ${{ matrix.rid }} --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trial-${{ matrix.rid }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/packages/*.zip
+          if-no-files-found: error

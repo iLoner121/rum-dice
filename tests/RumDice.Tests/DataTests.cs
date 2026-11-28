@@ -46,6 +46,31 @@ public sealed class DataTests
         Assert.False(Create(root).SaveTxtFile("text", name: "blocked"));
         Assert.True(Directory.Exists(root + "\\blocked.txt"));
     }
+    [Fact]
+    [Trait("Category", "Concurrency")]
+    public async Task ConcurrentWritesToSeparateFilesPreserveEachPayload()
+    {
+        using var temp = new TemporaryDirectory();
+        using var statics = new StaticScope();
+        statics.Capture<DataCenter>();
+        var root = Path.Combine(temp.Root, "repository");
+        Directory.CreateDirectory(root);
+        var data = Create(root);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = Enumerable.Range(0, 16).Select(async i =>
+        {
+            await start.Task;
+            return data.SaveTxtFile($"payload-{i}", name: $"parallel-{i}");
+        }).ToArray();
+
+        start.SetResult();
+        Assert.All(await Task.WhenAll(writes).WaitAsync(TimeSpan.FromSeconds(10)), saved => Assert.True(saved));
+        for (var i = 0; i < writes.Length; i++)
+        {
+            Assert.Equal($"payload-{i}" + Environment.NewLine, File.ReadAllText(root + $"\\parallel-{i}.txt"));
+        }
+    }
+
     [Fact] public void TypedReadWithoutMetadataUsesProvidedType()
     {
         using var temp = new TemporaryDirectory(); using var statics = new StaticScope();
