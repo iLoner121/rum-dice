@@ -1,0 +1,21 @@
+name: Main native regression
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [both, windows, macos]
+        default: both
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main' && inputs.platform != 'macos'
+    uses: ./.github/workflows/regression.yml
+    with:
+      os: windows-latest
+  macos:
+    if: github.ref == 'refs/heads/main' && inputs.platform != 'windows'
+    uses: ./.github/workflows/regression.yml
+    with:
+      os: macos-latest

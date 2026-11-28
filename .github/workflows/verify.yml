@@ -1,33 +1,63 @@
-name: Build and regression tests
+name: Pull request verification
 on:
-  push:
   pull_request:
-  workflow_dispatch:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
 permissions:
   contents: read
+concurrency:
+  group: pr-verification-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
-  verify:
-    name: Verify (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.scope.outputs.windows }}
+      macos: ${{ steps.scope.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
         with:
-          global-json-file: global.json
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build and execute assertion tests
-        run: python scripts/verify.py
-      - name: Preserve logs and test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: verification-${{ matrix.os }}
-          path: artifacts/verification/
-          if-no-files-found: error
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        run: python3 scripts/pr_platforms.py
+
+  linux:
+    uses: ./.github/workflows/regression.yml
+    with:
+      os: ubuntu-latest
+
+  windows:
+    needs: scope
+    if: needs.scope.outputs.windows == 'true'
+    uses: ./.github/workflows/regression.yml
+    with:
+      os: windows-latest
+
+  macos:
+    needs: scope
+    if: needs.scope.outputs.macos == 'true'
+    uses: ./.github/workflows/regression.yml
+    with:
+      os: macos-latest
+
+  required:
+    name: PR verification
+    needs: [scope, linux, windows, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SCOPE: ${{ needs.scope.result }}
+      LINUX: ${{ needs.linux.result }}
+      WINDOWS_REQUIRED: ${{ needs.scope.outputs.windows }}
+      WINDOWS: ${{ needs.windows.result }}
+      MACOS_REQUIRED: ${{ needs.scope.outputs.macos }}
+      MACOS: ${{ needs.macos.result }}
+    steps:
+      - shell: bash
+        run: |
+          [[ "$SCOPE" == success && "$LINUX" == success ]]
+          [[ "$WINDOWS_REQUIRED:$WINDOWS" =~ ^(true:success|false:skipped)$ ]]
+          [[ "$MACOS_REQUIRED:$MACOS" =~ ^(true:success|false:skipped)$ ]]
