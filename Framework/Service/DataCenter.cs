@@ -442,17 +442,20 @@ namespace RumDice.Framework {
             _root = RootDic + AppSetting.FileConfig.RepositoryRoot;
         }
 
-        public async ValueTask ScanAll() {
-            if (!Directory.Exists(_root)) {
-                Directory.CreateDirectory(_root);
+        public ValueTask ScanAll() {
+            string[] files;
+            try {
+                files = Directory.GetFiles(_root, "*.json", SearchOption.AllDirectories);
             }
-            // 获取所有.json文件
-            DirectoryInfo dir = new DirectoryInfo(_root);
-            var files = dir.GetFiles("*.json", System.IO.SearchOption.AllDirectories);
-            foreach ( var file in files ) {
-                TryAddNewFile(file.FullName);
+            catch (DirectoryNotFoundException) {
+                // 启动扫描只读取已有资源。
+                return ValueTask.CompletedTask;
+            }
+            foreach (var file in files) {
+                TryAddNewFile(file);
             }
             _logger.Debug("DataCenter", "本地文件扫描完成");
+            return ValueTask.CompletedTask;
         }
 
         public async ValueTask CustomScan(string path, Type type, Action<object>? action) {

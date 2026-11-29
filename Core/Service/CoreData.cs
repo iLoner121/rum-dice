@@ -17,13 +17,10 @@ using System.Threading.Tasks;
 namespace RumDice.Core {
     public class CoreData : ICoreData {
         public static ICoreData? Instance { get; private set; }
-        public int Mode { get; } = 0;
-
-        public int Test { get; } = 1;
         #region Setting
         public string RootDic { get; set; }
 
-        public AppSetting Setting { get; set; } = new();
+        public AppSetting Setting { get; set; }
         #endregion
 
         #region MatchTable
@@ -41,85 +38,15 @@ namespace RumDice.Core {
         readonly IRumLogger _logger;
 
 
-        public CoreData(IDataCenter dataCenter, IRumLogger logger) {
-            switch (Mode) {
-                case 0:
-                    string curDic = Environment.CurrentDirectory;
-                    DirectoryInfo dicInfo = new DirectoryInfo(curDic);
-                    RootDic = dicInfo.Parent.Parent.Parent.FullName;
-                    break;
-                case 1:
-                    RootDic = Environment.CurrentDirectory;
-                    break;
-                default:
-                    break;
-            }
-            // 载入appsetting
+        public CoreData(IDataCenter dataCenter, IRumLogger logger, AppSetting settings, string rootDirectory) {
             _dataCenter = dataCenter;
-            Instance = this;
-
-            //LoadAppSetting().AsTask().Wait();
-
-            string path = RootDic + "\\AppSetting.json";
-            if (!File.Exists(path)) {
-                string defaultSetting = JsonConvert.SerializeObject(Setting);
-                FileStream fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-                fs.Seek(0, SeekOrigin.Begin);
-                fs.SetLength(0);
-                StreamWriter sw = new StreamWriter(fs, Encoding.UTF8);
-                sw.WriteLine(defaultSetting);
-                sw.Close();
-            } else {
-                string settingJson = string.Empty;
-                FileStream fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-                StreamReader sr = new StreamReader(fs, Encoding.UTF8);
-                settingJson = sr.ReadToEnd().ToString();
-                AppSetting fileSetting = JsonConvert.DeserializeObject<AppSetting>(settingJson);
-                if (fileSetting != null) {
-                    Setting = fileSetting;
-                } else {
-                    Console.WriteLine("解析AppSetting失败");
-                }
-            }
             _logger = logger;
+            Setting = settings;
+            RootDic = rootDirectory;
+            Instance = this;
         }
 
-        public async ValueTask Initialize() {
-            await LoadAppSetting();
-            await LoadInnerFunc();
-        }
-        public async ValueTask LoadAppSetting() {
-            await Task.Delay(0);
-            // 生成路径
-            string path = RootDic + "\\AppSetting.json";
-            _logger.Debug("CoreData", $"当前AppSetting路径为 {path}");
-
-            if (!File.Exists(path)) {
-                _logger.Debug("CoreData", "AppSetting文件不存在，正在自动生成");
-                string defaultSetting = JsonConvert.SerializeObject(Setting);
-                _logger.Debug("CoreData", $"默认AppSetting的内容为 {defaultSetting}");
-                FileStream fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-                fs.Seek(0, SeekOrigin.Begin);
-                fs.SetLength(0);
-                StreamWriter sw = new StreamWriter(fs, Encoding.UTF8);
-                sw.WriteLine(defaultSetting);
-                sw.Close();
-            } else {
-                string settingJson = string.Empty;
-                FileStream fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-                StreamReader sr = new StreamReader(fs, Encoding.UTF8);
-                settingJson = sr.ReadToEnd().ToString();
-                try {
-                    AppSetting fileSetting = JsonConvert.DeserializeObject<AppSetting>(settingJson);
-                    Setting = fileSetting;
-                }
-                catch (Exception ex){
-                    _logger.Fatal(ex, "解析AppSetting失败");
-                }
-            }
-            _logger.Debug("CoreData", "AppSetting加载完成");
-        }
-
+        public ValueTask Initialize() => LoadInnerFunc();
 
         /// <summary>
         /// (重新)加载所有内置方法
@@ -329,41 +256,24 @@ namespace RumDice.Core {
         }
 
 
-        public async ValueTask LoadReturnWord() {
-            ReturnWordTable returnWordTable = new();
-            // 尝试获取官方回复词表
-            if (_dataCenter.TryGetObj(Setting.FileConfig.ReturnWordTable, out object obj)) {
-                if(obj is ReturnWordTable) {
-                    returnWordTable = (ReturnWordTable)obj;
-                }
-            } else {
-                if(_dataCenter.TryGetObj(Setting.FileConfig.ReturnWordBackup,out object backup)) {
-                    if(backup is ReturnWordTable) {
-                        returnWordTable = (ReturnWordTable)backup;
-                    }
-                }
-            }
-            // 设置remark
-            returnWordTable.remark = returnWordTable.remark==null?"所有接口的回复词":returnWordTable.remark;
-            // 填补本地回复词表内不存在的接口默认语句
-            foreach (var name in FuncTable.Keys) {
-                if(returnWordTable.table.ContainsKey(name)) {
-                    continue;
-                }
-                var dic = new Dictionary<string, string>();
-                // if (defaultRes.table.ContainsKey(name)){
-                //     dic = defaultRes.table[name];
-                // }
-                // else{
-                //     dic.Add("default", "{0}");
-                // }
-                dic.Add("default", "{0}");
-                returnWordTable.table.Add(name, dic) ;
-            }
-            // 存储回复词表
-            _dataCenter.SaveFile(returnWordTable, Setting.FileConfig.ReturnWordTable, ReadType:3);
-            _dataCenter.SaveFile(returnWordTable, Setting.FileConfig.ReturnWordBackup, ReadType:1);
+        public ValueTask LoadReturnWord() {
+            var files = Setting.FileConfig;
+            _dataCenter.TryGetObj(files.ReturnWordTable, out var primary);
+            _dataCenter.TryGetObj(files.ReturnWordBackup, out var backup);
+            var returnWordTable = primary as ReturnWordTable ?? backup as ReturnWordTable;
+            if (returnWordTable is null)
+                return ValueTask.CompletedTask;
 
+            returnWordTable.remark ??= "所有接口的回复词";
+            foreach (var name in FuncTable.Keys) {
+                returnWordTable.table.TryAdd(name, new Dictionary<string, string> { ["default"] = "{0}" });
+            }
+
+            if (primary is ReturnWordTable)
+                _dataCenter.SaveFile(returnWordTable, files.ReturnWordTable, ReadType: 3);
+            if (backup is ReturnWordTable)
+                _dataCenter.SaveFile(returnWordTable, files.ReturnWordBackup, ReadType: 1);
+            return ValueTask.CompletedTask;
         }
 
         public async ValueTask ReLoadRes(ReturnWordTable newRes, string requester="CoreData"){

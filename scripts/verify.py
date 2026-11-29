@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / 'artifacts' / 'verification'
+TEST_PROJECT = 'tests/RumDice.Tests/RumDice.Tests.csproj'
 NS = {'t': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
 
 
@@ -50,15 +51,15 @@ def main():
     if actual != expected:
         raise RuntimeError(f'Expected SDK {expected}, found {actual}')
     run([sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py', '-v'], 'gate-tests.log')
-    run(['dotnet', 'restore', 'RumDice.sln', '--locked-mode', '--nologo'], 'restore.log')
-    build = run(['dotnet', 'build', 'RumDice.sln', '-c', 'Release', '--no-restore', '--nologo', '-t:Rebuild'], 'build.log')
-    run(['dotnet', 'test', 'tests/RumDice.Tests/RumDice.Tests.csproj', '-c', 'Release', '--no-build', '--no-restore',
+    run(['dotnet', 'restore', TEST_PROJECT, '--locked-mode', '--nologo'], 'restore.log')
+    build = run(['dotnet', 'build', TEST_PROJECT, '-c', 'Release', '--no-restore', '--nologo', '-t:Rebuild'], 'build.log')
+    run(['dotnet', 'test', TEST_PROJECT, '-c', 'Release', '--no-build', '--no-restore',
          '--logger', 'trx;LogFileName=tests.trx', '--results-directory', str(RESULTS)], 'test.log')
     counts = validate_report(RESULTS / 'tests.trx')
     # De-duplicate warnings repeated in the MSBuild summary, preserving full text in build.log.
     warnings = sorted(set(line.strip() for line in build.splitlines() if re.search(r'\bwarning\s+[A-Z]+\d+\s*:', line)))
     summary = {'sdk': actual, 'tests': counts, 'distinct_warning_lines': len(warnings), 'warning_lines': warnings,
-               'limits': ['Test host is net10.0; production remains net6.0.', 'No live platform calls or deployment validation.']}
+               'limits': ['No live platform calls or deployment validation.']}
     (RESULTS / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     print(f"PASS: {counts['passed']} assertion tests; reports: {RESULTS}")
 

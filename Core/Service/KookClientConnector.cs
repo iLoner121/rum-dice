@@ -22,11 +22,6 @@ namespace RumDice.Core {
         }
 
 
-        Task Log(LogMessage msg) {
-            RumLogger.Instance.Info(msg.Source,msg.Message);
-            return Task.CompletedTask;
-        }
-
         public void RunServer(string token) {
             RunServerAsync(token).AsTask().Wait();
         }
@@ -43,7 +38,12 @@ namespace RumDice.Core {
 
             #region BaseKookClient
 
-            _client.Log += Log;
+            _client.Log += msg => {
+                if (msg.Message is { } message)
+                    _logger.Info(msg.Source, string.IsNullOrEmpty(token)
+                        ? message : message.Replace(token, "[REDACTED]", StringComparison.Ordinal));
+                return Task.CompletedTask;
+            };
             _client.LoggedIn += () => Task.CompletedTask;
             _client.LoggedOut += () => Task.CompletedTask;
 

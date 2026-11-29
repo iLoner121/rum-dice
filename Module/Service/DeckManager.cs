@@ -121,11 +121,9 @@ namespace RumDice.Module {
             string allDeck = "\\AllDeck.json";
 
             var dataCenter = DataCenter.Instance;
-            deck=new Deck();
-            // 尝试获取牌堆总表格
-            if(dataCenter.TryGetObj(location + allDeck, out object obj))
-                if (obj is Deck) 
-                    deck = (Deck)obj;
+            if (!dataCenter.TryGetObj(location + allDeck, out var existing) || existing is not Deck aggregate)
+                return;
+            deck = aggregate;
 
             // 添加初始牌堆
             if (deck.table.Count == 0) {
