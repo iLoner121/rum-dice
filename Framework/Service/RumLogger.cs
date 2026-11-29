@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 namespace RumDice.Framework {
     public class RumLogger : IRumLogger {
 
-        string _path;
+        string? _path;
         LogLevel _logLevel;
         LogLevel _outputLevel;
         bool _showDetail;
@@ -51,7 +51,9 @@ namespace RumDice.Framework {
         /// <param name="lineNumber"></param>
         /// <param name="filePath"></param>
         private void WriteLogToFile(Exception ex, string logs, LogLevel logLevel = LogLevel.Error, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0, [CallerFilePath] string filePath = "") {
-            var logPath = $"{_path}";
+            if (_path is null)
+                return;
+            var logPath = _path;
             if (Directory.Exists(logPath) is false)
                 Directory.CreateDirectory(logPath);
             logPath = Path.Combine(logPath, $"{DateTime.Now:yyyyMMdd}.log");
@@ -242,7 +244,12 @@ namespace RumDice.Framework {
         }
 
         public void Initialize(AppSetting appSetting, string RootDic) {
-            _path = RootDic + appSetting.LoggerConfig.Location;
+            string repositoryPath = ConfiguredDirectory.Resolve(RootDic, appSetting.FileConfig.RepositoryRoot);
+            string logPath = ConfiguredDirectory.Resolve(RootDic, appSetting.LoggerConfig.Location);
+            string relativeLogPath = Path.GetRelativePath(repositoryPath, logPath);
+            bool logInsideRepository = !Path.IsPathRooted(relativeLogPath) &&
+                relativeLogPath != ".." && !relativeLogPath.StartsWith(".." + Path.DirectorySeparatorChar);
+            _path = logInsideRepository && !Directory.Exists(repositoryPath) ? null : logPath;
             _logLevel = appSetting.LoggerConfig.Level;
             _outputLevel = appSetting.LoggerConfig.OutputLevel;
             _showDetail = appSetting.LoggerConfig.ShowDetail;

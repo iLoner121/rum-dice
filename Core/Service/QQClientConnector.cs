@@ -179,6 +179,11 @@ namespace RumDice.Core {
         }
 
         public async ValueTask RunServerAsync(string uri) {
+            await StartServerAsync(uri);
+            await _session.WaitForShutdownAsync();
+        }
+
+        internal async ValueTask StartServerAsync(string uri) {
             _session = new CqWsSession(new CqWsSessionOptions() {
                 BaseUri = new Uri(uri),
             });
@@ -577,8 +582,7 @@ namespace RumDice.Core {
                 next();
             });
 
-            await _session.RunAsync();
-            return;
+            await _session.StartAsync();
         }
     }
 }

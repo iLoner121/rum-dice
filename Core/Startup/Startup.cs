@@ -1,72 +1,137 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Globalization;
-using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 using RumDice.Framework;
-using RumDice.Module;
-using RumDice.Test;
 
-namespace RumDice.Core.Startup {
-    public class Startup {
-        static async Task Main() {
-            try {
-                IHost host = Host.CreateDefaultBuilder()
-                    .ConfigureServices(services =>
-                    {
-                        // 核心类
-                        services.AddSingleton<ICoreData,CoreData>();
-                        services.AddSingleton<IEventManager, EventManager>();
-                        services.AddSingleton<IServiceManager, ServiceManager>();
-                        services.AddSingleton<QQClientConnector>();
-                        services.AddSingleton<KookClientConnector>();
-                        services.AddSingleton<IDataCenter, DataCenter>();
-                        services.AddSingleton<IMsgPipeline, MsgPipeline>();
-                        services.AddSingleton<IRumLogger, RumLogger>();
-                        services.AddSingleton<IRumTimer, RumTimer>();
-                        services.AddSingleton<IClientCPanel, ClientCPanel>();
-                        services.AddSingleton<Tester>();
-                        
-                        // host
-                        services.AddHostedService<Initializer>();
-                    })
-                    .Build();
-                host.RunAsync();
-                //await host.StartAsync();
-                await Task.Delay(Timeout.Infinite);
-                ConsoleColor c = Console.BackgroundColor;
-                Console.ForegroundColor = ConsoleColor.DarkGreen;
-                Console.BackgroundColor = c;
-                Console.Write($@"[ {DateTime.Now.ToString()} ] | ");
-                Console.ForegroundColor = ConsoleColor.Black;
-                Console.BackgroundColor = ConsoleColor.DarkGreen;
-                Console.Write(@" [Info] ");
-                Console.ForegroundColor = ConsoleColor.DarkGreen;
-                Console.BackgroundColor = c;
-                Console.WriteLine($"[RumDice]运行结束");
-                Console.ForegroundColor = ConsoleColor.White;
-                Console.BackgroundColor = c;
+namespace RumDice.Core.Startup;
+
+public class Startup
+{
+    private const string Usage =
+        "Usage: RumDice run|check [--config <absolute-file> | --instance-dir <absolute-directory>]\n" +
+        "       RumDice --help | --version";
+
+    static Task<int> Main(string[] args) =>
+        ExecuteAsync(args, AppContext.BaseDirectory, Console.Out, Console.Error);
+
+    internal static async Task<int> ExecuteAsync(string[] args, string applicationDirectory,
+        TextWriter output, TextWriter error, Func<LaunchConfiguration, Task>? runHost = null)
+    {
+        if (args is ["--version"])
+        {
+            var assembly = typeof(Startup).Assembly;
+            string version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? assembly.GetName().Version!.ToString();
+            output.WriteLine(version.Split('+', 2)[0]);
+            return 0;
+        }
+
+        if (args is ["--help"] or ["-h"] || args.Length == 0)
+        {
+            output.WriteLine(Usage);
+            return 0;
+        }
+
+        if (!TryGetConfigPath(args, applicationDirectory, out var configPath))
+        {
+            error.WriteLine("Invalid mode or config option. Specify one fully qualified path.");
+            error.WriteLine(Usage);
+            return 2;
+        }
+
+        string mode = args[0];
+        LaunchConfiguration config;
+        try
+        {
+            config = LaunchConfiguration.Load(configPath, mode == "run");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            string details = ex switch
+            {
+                InvalidDataException invalid => invalid.Message,
+                JsonReaderException reader => $"Invalid JSON at line {reader.LineNumber}, column {reader.LinePosition}.",
+                JsonException => "Invalid value in the configuration. Check field types and ranges.",
+                FileNotFoundException or DirectoryNotFoundException => "Configuration file not found.",
+                UnauthorizedAccessException => "Configuration file is not readable.",
+                _ => "Unable to read the configuration file."
+            };
+            error.WriteLine($"{mode}: {configPath}: {details}");
+            return 1;
+        }
+
+        if (mode == "check")
+        {
+            output.WriteLine($"Configuration OK: {config.ConfigPath}");
+            return 0;
+        }
+
+        try
+        {
+            if (runHost is null)
+            {
+                // RunAsync owns disposal, including console lifetime registrations.
+                await BuildHost(config, applicationDirectory).RunAsync();
             }
-            catch {
-                ConsoleColor c = Console.BackgroundColor;
-                Console.ForegroundColor= ConsoleColor.Red;
-                Console.BackgroundColor= c;
-                Console.Write($@"[ {DateTime.Now.ToString()} ] | ");
-                Console.ForegroundColor = ConsoleColor.Black;
-                Console.BackgroundColor = ConsoleColor.Red;
-                Console.Write(@" [Fatal] ");
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.BackgroundColor = c;
-                Console.WriteLine($"[RumDice]生成失败");
-                Console.ForegroundColor = ConsoleColor.White;
-                Console.BackgroundColor = c;
-            }
+            else
+                await runHost(config);
+            return 0;
+        }
+        catch (Exception)
+        {
+            error.WriteLine($"run: {config.ConfigPath}: Host startup failed. Check the configured directories, platform endpoints and credentials.");
+            return 1;
+        }
+    }
+
+    internal static IHost BuildHost(LaunchConfiguration config, string applicationDirectory,
+        Action<IServiceCollection>? configure = null) =>
+        new HostBuilder()
+            .UseContentRoot(applicationDirectory)
+            .UseConsoleLifetime()
+            .ConfigureLogging(logging => logging.ClearProviders())
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(config.Settings);
+                services.AddSingleton<ICoreData>(provider =>
+                    new CoreData(provider.GetRequiredService<IDataCenter>(), provider.GetRequiredService<IRumLogger>(),
+                        config.Settings, config.RootDirectory));
+                services.AddSingleton<IEventManager, EventManager>();
+                services.AddSingleton<IServiceManager, ServiceManager>();
+                services.AddSingleton<QQClientConnector>();
+                services.AddSingleton<KookClientConnector>();
+                services.AddSingleton<IDataCenter, DataCenter>();
+                services.AddSingleton<IMsgPipeline, MsgPipeline>();
+                services.AddSingleton<IRumLogger, RumLogger>();
+                services.AddSingleton<IRumTimer, RumTimer>();
+                services.AddSingleton<IClientCPanel, ClientCPanel>();
+                services.AddHostedService<Initializer>();
+                configure?.Invoke(services);
+            })
+            .Build();
+
+    private static bool TryGetConfigPath(string[] args, string applicationDirectory, out string configPath)
+    {
+        configPath = Path.Combine(applicationDirectory, "AppSetting.json");
+        if (args[0] is not ("run" or "check"))
+            return false;
+        if (args.Length == 1)
+            return true;
+        if (args.Length != 3 || args[1] is not ("--config" or "--instance-dir") ||
+            !Path.IsPathFullyQualified(args[2]))
+            return false;
+
+        try
+        {
+            string selected = Path.GetFullPath(args[2]);
+            configPath = args[1] == "--config" ? selected : Path.Combine(selected, "AppSetting.json");
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
         }
     }
 }

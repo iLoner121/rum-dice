@@ -27,17 +27,25 @@ _⚡ 以方便拓展为目标而开发的 原生C# 跑团机器人核心 ⚡_
 
 ### 简单入门
 #### 骰主
-RumDice目前支持QQ（需要gocqhttp）和KOOK（需要你去申请一个Kook机器人token）
 
-你可以在exe同目录的AppSetting.json文件中选择开启哪些平台的服务。（True表示开启，False表示关闭）
-##### 搭建RumDice
-首先需要下载一个gocqhttp（或许以后项目会附带一个）
+解压发布包，安装对应操作系统和 CPU 架构的 .NET 10 运行时。在 `RumDice.dll` 旁准备 `AppSetting.json`。下面的配置可以先离线检查：
 
-[gocqhttp](https://github.com/Mrs4s/go-cqhttp)是一个实现了QQ客户端协议的框架，RumDice目前就是在gocqhttp的基础上运行的（或许以后会推出RumDice自己的）
+```json
+{
+  "ServerConfig": {
+    "QQbot": false,
+    "KOOKbot": false
+  }
+}
+```
 
-在gocqhttp内，你需要选择“**正向**websocket代理”模式，设置一个空闲的端口号。然后打开RumDice根目录下的AppSetting.json（如果没有的话运行一下RumDice就有了），把其中的ServerConfig中的地址和端口号填写正确，再次运行，就能让RumDice和gocqhttp连接了。连接成功的话，gocqhttp的控制台窗口会显示：已连接xxxxxx；而RumDice在以服务模式运行的情况下如果连接失败系统就会直接退出。
+```sh
+dotnet "/发布目录/RumDice.dll" check
+dotnet "/发布目录/RumDice.dll" run
+```
 
-在上述过程完成之后，RumDice就可以检测到gocqhttp所挂载的那个QQ账号上面发生的事情，并且根据内置的指令做出相应的反应了。
+`check` 只读取配置，成功后退出。执行 `run` 前至少启用一个平台。QQ 使用 gocqhttp 的正向 WebSocket，在 `ServerConfig` 填写 `Location` 和 `Port`。启用 KOOK 时在本地配置里填写 `KookToken`。可用 `--config "/配置目录/AppSetting.json"` 显式指定文件。缺少配置会报错。配置所在目录是旧数据根和日志相对路径的基准，`File/` 中的业务资源可以缺省。
+
 ##### 简单自定义
 我们的 RumDice 也尽可能为非开发者用户提供了简单快捷的自定义方式（只是没有图形界面罢了）。
 
@@ -45,6 +53,12 @@ RumDice目前支持QQ（需要gocqhttp）和KOOK（需要你去申请一个Kook�
 
 #### 开发者
 RumDice的开发目的就是为了让想要定制自己的功能的开发者可以极其方便的进行拓展开发！
+使用仓库 `global.json` 指定的 .NET 10 SDK。从代码仓库根目录运行：
+
+```sh
+dotnet run --project RumDice.csproj -- check --config "/配置目录/AppSetting.Local.json"
+```
+
 ##### 代码结构
 在这里简单说明一下整个项目的代码结构
 - RumDice 总文件夹
@@ -67,7 +81,7 @@ RumDice的开发目的就是为了让想要定制自己的功能的开发者可�
     - Example **示例类**，该类和它的接口演示了该系统增加自定义服务的标准流程，内置了几个示例回复接口（你可以修改这个类的内容，但是**一定不要将它和它的接口删除！！！！**）
   - Repository 仓库文件夹，里面全都是各类json。如果你要存储文件，就会存在这个文件夹下面的相对路径里
   - Test 测试程序
-  - AppSetting.json 系统设置，如果缺失该文件会在第一次运行时自动创建，其值为默认值
+  - AppSetting.json 启动设置，首次运行需自行准备
 ##### 具体写法
 具体的一些写法当然还是要看文档：
 [开发者文档](https://github.com/iLoner121/RumDice/wiki/%E5%BC%80%E5%8F%91%E8%80%85%E6%96%87%E6%A1%A3)

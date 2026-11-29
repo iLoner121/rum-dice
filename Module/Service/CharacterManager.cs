@@ -79,10 +79,9 @@ namespace RumDice.Module{
             var dataCenter = DataCenter.Instance;
             string? KtoV = "";
 
-            characterList = new CharacterList();
-            if (dataCenter.TryGetObj(location + list, out object obj))
-                if (obj is CharacterList) 
-                    characterList = (CharacterList)obj;
+            if (!dataCenter.TryGetObj(location + list, out var existing) || existing is not CharacterList aggregate)
+                return;
+            characterList = aggregate;
             // character = new Character();
             // character.remark = "德洛莉丝";
             // character.table.Add(string.Format(local, "ShowCharacterList"), "角色列表\n{0}");
@@ -111,7 +110,9 @@ namespace RumDice.Module{
             }
 
             //todo: 自定义启动角色
-            if (characterList.table.ContainsKey("德洛莉丝")){
+            if (characterList.table.ContainsKey("德洛莉丝") &&
+                dataCenter.TryGetObj(coreData.Setting.FileConfig.ReturnWordTable, out var replies) &&
+                replies is ReturnWordTable) {
                 character = characterList.table["德洛莉丝"];
                 ReturnWordTable iniRes = new ReturnWordTable();
                 foreach (var i in character.table){
