@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using RumDice.Framework;
 using RumDice.Module;
 using System;
@@ -34,11 +34,13 @@ namespace RumDice.Core {
         #endregion
 
 
-        readonly IDataCenter _dataCenter;
+        public ReturnWordTable? ActiveReturnWordTable { get; private set; }
+
+        readonly DataCenter _dataCenter;
         readonly IRumLogger _logger;
 
 
-        public CoreData(IDataCenter dataCenter, IRumLogger logger, AppSetting settings, string rootDirectory) {
+        public CoreData(DataCenter dataCenter, IRumLogger logger, AppSetting settings, string rootDirectory) {
             _dataCenter = dataCenter;
             _logger = logger;
             Setting = settings;
@@ -258,9 +260,9 @@ namespace RumDice.Core {
 
         public ValueTask LoadReturnWord() {
             var files = Setting.FileConfig;
-            _dataCenter.TryGetObj(files.ReturnWordTable, out var primary);
-            _dataCenter.TryGetObj(files.ReturnWordBackup, out var backup);
-            var returnWordTable = primary as ReturnWordTable ?? backup as ReturnWordTable;
+            _dataCenter.TryReadFile<ReturnWordTable>(files.ReturnWordTable, out var primary);
+            _dataCenter.TryReadFile<ReturnWordTable>(files.ReturnWordBackup, out var backup);
+            var returnWordTable = primary ?? backup;
             if (returnWordTable is null)
                 return ValueTask.CompletedTask;
 
@@ -269,49 +271,30 @@ namespace RumDice.Core {
                 returnWordTable.table.TryAdd(name, new Dictionary<string, string> { ["default"] = "{0}" });
             }
 
-            if (primary is ReturnWordTable)
-                _dataCenter.SaveFile(returnWordTable, files.ReturnWordTable, ReadType: 3);
-            if (backup is ReturnWordTable)
-                _dataCenter.SaveFile(returnWordTable, files.ReturnWordBackup, ReadType: 1);
+            ActiveReturnWordTable = returnWordTable;
             return ValueTask.CompletedTask;
         }
 
-        public async ValueTask ReLoadRes(ReturnWordTable newRes, string requester="CoreData"){
+        public ValueTask ReLoadRes(ReturnWordTable newRes, string requester="CoreData"){
             ReturnWordTable returnWordTable = newRes;
-            ReturnWordTable defaultRes = new ReturnWordTable();
-            if (_dataCenter.TryGetObj(Setting.FileConfig.DefaultRes, out object dr)){
-                if (dr is ReturnWordTable){
-                    defaultRes = (ReturnWordTable)dr;
-                }
-            }
-            returnWordTable.remark = returnWordTable.remark==null?"所有接口的回复词":returnWordTable.remark;
+            ReturnWordTable defaultRes = _dataCenter.ReadFile<ReturnWordTable>(Setting.FileConfig.DefaultRes) ?? new ReturnWordTable();
+            returnWordTable.remark = returnWordTable.remark == null ? "所有接口的回复词" : returnWordTable.remark;
             foreach (var name in FuncTable.Keys) {
                 if(returnWordTable.table.ContainsKey(name)) {
                     continue;
                 }
                 var dic = new Dictionary<string, string>();
                 if (defaultRes.table.ContainsKey(name)){
-                    dic = defaultRes.table[name];
+                    dic = new Dictionary<string, string>(defaultRes.table[name]);
                 }
                 else{
                     dic.Add("default", "{0}");
                 }
-                returnWordTable.table.Add(name, dic) ;
+                returnWordTable.table.Add(name, dic);
             }
-            try{
-                _dataCenter.SaveFile(returnWordTable, Setting.FileConfig.ReturnWordTable, ReadType:3);
-                // _dataCenter.SaveFile(returnWordTable, Setting.FileConfig.ReturnWordBackup, ReadType:1);
-                _logger.Debug(requester, "^^^重新装载了回复词");
-            }
-            catch (Exception ex){
-                _logger.Error(ex, "^^^重载回复词失败");
-                if(_dataCenter.TryGetObj(Setting.FileConfig.ReturnWordBackup,out object backup)) {
-                    if(backup is ReturnWordTable) {
-                        returnWordTable = (ReturnWordTable)backup;
-                    }
-                }
-                _dataCenter.SaveFile(returnWordTable, Setting.FileConfig.ReturnWordTable, ReadType:3);
-            }
+            ActiveReturnWordTable = returnWordTable;
+            _logger.Debug(requester, "^^^已在内存中重新装载回复词");
+            return ValueTask.CompletedTask;
         }
     }
 }

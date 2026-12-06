@@ -96,13 +96,13 @@ public class Startup
             {
                 services.AddSingleton(config.Settings);
                 services.AddSingleton<ICoreData>(provider =>
-                    new CoreData(provider.GetRequiredService<IDataCenter>(), provider.GetRequiredService<IRumLogger>(),
+                    new CoreData(provider.GetRequiredService<DataCenter>(), provider.GetRequiredService<IRumLogger>(),
                         config.Settings, config.RootDirectory));
                 services.AddSingleton<IEventManager, EventManager>();
                 services.AddSingleton<IServiceManager, ServiceManager>();
                 services.AddSingleton<QQClientConnector>();
                 services.AddSingleton<KookClientConnector>();
-                services.AddSingleton<IDataCenter, DataCenter>();
+                services.AddSingleton<DataCenter>();
                 services.AddSingleton<IMsgPipeline, MsgPipeline>();
                 services.AddSingleton<IRumLogger, RumLogger>();
                 services.AddSingleton<IRumTimer, RumTimer>();

@@ -1,4 +1,3 @@
-﻿using RumDice.Framework.Datatype;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -7,6 +6,7 @@ using System.Threading.Tasks;
 
 namespace RumDice.Framework {
     [MyStruct]
+    [DataFileType("ReturnWordTable")]
     public class ReturnWordTable : AnyMap<Dictionary<string,string>> {
     }
 }

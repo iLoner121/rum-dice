@@ -1,4 +1,4 @@
-﻿using CSScriptLib;
+using CSScriptLib;
 using RumDice.Framework;
 using System;
 using System.Collections.Generic;
@@ -55,7 +55,7 @@ namespace RumDice.Module {
 
         // 回复接口牌堆列表
         public string DeckList(Post post) {
-            if (DataCenter.Instance.GetObj("\\Deck\\AllDeck.json") is not Deck d)
+            if (!DataCenter.Instance!.TryReadFile<Deck>("\\Deck\\AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             string decklist = "";
             int count= 0;
@@ -83,7 +83,7 @@ namespace RumDice.Module {
                 deckname = deckname.Substring(1);
             }
             // 查找是否有该牌堆
-            if (DataCenter.Instance.GetObj("\\Deck\\AllDeck.json") is not Deck d)
+            if (!DataCenter.Instance!.TryReadFile<Deck>("\\Deck\\AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             if(!d.table.ContainsKey(deckname)) {
                 return "没有这个名字的牌堆哦";
@@ -95,7 +95,7 @@ namespace RumDice.Module {
 
         // 内置服务抽卡
         public string DrawCard(string command) {
-            if (DataCenter.Instance.GetObj("\\Deck\\AllDeck.json") is not Deck d)
+            if (!DataCenter.Instance!.TryReadFile<Deck>("\\Deck\\AllDeck.json", out var d) || d is null)
                 return "";
             var deckname = new MsgTool().GetMsgWithoutPrefix(command, "draw:");
 
@@ -121,7 +121,7 @@ namespace RumDice.Module {
             string allDeck = "\\AllDeck.json";
 
             var dataCenter = DataCenter.Instance;
-            if (!dataCenter.TryGetObj(location + allDeck, out var existing) || existing is not Deck aggregate)
+            if (dataCenter is null || !dataCenter.TryReadFile<Deck>(location + allDeck, out var aggregate) || aggregate is null)
                 return;
             deck = aggregate;
 
@@ -140,11 +140,9 @@ namespace RumDice.Module {
             // 设置remark
             deck.remark = (deck.remark == null||deck.remark==string.Empty) ? "汇总牌堆" : deck.remark;
             // 用本地其他牌堆的内容填补汇总牌堆
-            var otherDeck = dataCenter.GetObjByType("Deck");
+            var otherDeck = dataCenter.ReadFilesByType<Deck>();
             foreach(var item in otherDeck) {
-                if (item is not Deck)
-                    continue;
-                foreach (var sd in ((Deck)item).table) {
+                foreach (var sd in item.table) {
                     // 如果有相同的牌堆名称，则将内容不保留重复项地合并
                     if (deck.table.ContainsKey(sd.Key)) {
                         deck.table[sd.Key] = deck.table[sd.Key].Union(sd.Value).ToList<string>();
@@ -153,10 +151,7 @@ namespace RumDice.Module {
                     }
                 }
             }
-            // 尝试获取没有标注为牌堆的数据类型
-            dataCenter.CustomScan(location, typeof(Dictionary<string, List<string>>), MergeDeck);
 
-            dataCenter.SaveFile<Deck>(deck,location+allDeck,ReadType:3);
             deck = null;
         }
 

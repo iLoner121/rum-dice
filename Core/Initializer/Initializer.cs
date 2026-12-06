@@ -8,7 +8,7 @@ public class Initializer(
     IServiceManager serviceManager,
     QQClientConnector qqConnector,
     KookClientConnector kookConnector,
-    IDataCenter dataCenter,
+    DataCenter dataCenter,
     IMsgPipeline messagePipeline,
     IRumLogger logger,
     IEventManager eventManager,
@@ -24,6 +24,9 @@ public class Initializer(
         await serviceManager.Initialize();
         dataCenter.Initialize(settings, globalData.RootDic);
         await dataCenter.ScanAll();
+        var scanIssues = dataCenter.GetFileIssues();
+        if (scanIssues.Count > 0)
+            logger.Warn("Initializer", $"启动扫描发现 {scanIssues.Count} 个异常 JSON 文件，已跳过并在日志中记录详情");
         await globalData.LoadReturnWord();
 
         await messagePipeline.Initialize(0);
