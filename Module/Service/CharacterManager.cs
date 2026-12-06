@@ -19,7 +19,7 @@ namespace RumDice.Module{
         private string local = "RumDice.Module.ICharacterManager.{0}";
 
         public string ShowCharacterList(Post post){
-            if (DataCenter.Instance.GetObj("\\Character\\CharacterList.json") is not CharacterList c)
+            if (!DataCenter.Instance!.TryReadFile<CharacterList>("\\Character\\CharacterList.json", out var c) || c is null)
                 return "角色列表出错了！";
             string res = "";
             int cnt = 0;
@@ -34,7 +34,7 @@ namespace RumDice.Module{
 
         public string CharacterChange(Post post){
             IMsgTool mt = new MsgTool();
-            IDataCenter dataCenter = DataCenter.Instance;
+            DataCenter? dataCenter = DataCenter.Instance;
             IRumLogger rumLogger = RumLogger.Instance;
             var coreData = CoreData.Instance;
             ReturnWordTable newRes = new ReturnWordTable();
@@ -47,13 +47,12 @@ namespace RumDice.Module{
                     break;
                 name += i;
             }
-            if (dataCenter.TryGetObj(location+list, out object obj)){
-                if (obj is CharacterList)
-                    characterList = (CharacterList)obj;
-                else{
-                    rumLogger.Debug(this.moduleName, "角色表异常");
-                    return "切换失败";
-                }
+            if (dataCenter is not null && dataCenter.TryReadFile<CharacterList>(location + list, out var loadedList) && loadedList is not null) {
+                characterList = loadedList;
+            }
+            else {
+                rumLogger.Debug(this.moduleName, "角色表异常");
+                return "切换失败";
             }
             if (characterList.table.ContainsKey(name)){
                 character = characterList.table[name];
@@ -79,20 +78,12 @@ namespace RumDice.Module{
             var dataCenter = DataCenter.Instance;
             string? KtoV = "";
 
-            if (!dataCenter.TryGetObj(location + list, out var existing) || existing is not CharacterList aggregate)
+            if (dataCenter is null || !dataCenter.TryReadFile<CharacterList>(location + list, out var aggregate) || aggregate is null)
                 return;
             characterList = aggregate;
-            // character = new Character();
-            // character.remark = "德洛莉丝";
-            // character.table.Add(string.Format(local, "ShowCharacterList"), "角色列表\n{0}");
-            // characterList.table.Add("德洛莉丝", character);
-            // characterList.remark = "角色列表";
-            var otherCharacter = dataCenter.GetObjByType("Character");
-            foreach (var i in otherCharacter){
-                if (i is not Character){
-                    continue;
-                }
-                character = (Character)i;
+            var otherCharacter = dataCenter.ReadFilesByType<Character>();
+            foreach (var item in otherCharacter){
+                character = item;
                 if (!characterList.table.ContainsKey(character.name)){
                     characterList.table.Add(character.name, new Character());
                     characterList.table[character.name].name = character.name;
@@ -111,8 +102,8 @@ namespace RumDice.Module{
 
             //todo: 自定义启动角色
             if (characterList.table.ContainsKey("德洛莉丝") &&
-                dataCenter.TryGetObj(coreData.Setting.FileConfig.ReturnWordTable, out var replies) &&
-                replies is ReturnWordTable) {
+                dataCenter.TryReadFile<ReturnWordTable>(coreData.Setting.FileConfig.ReturnWordTable, out var replies) &&
+                replies is not null) {
                 character = characterList.table["德洛莉丝"];
                 ReturnWordTable iniRes = new ReturnWordTable();
                 foreach (var i in character.table){
@@ -123,7 +114,6 @@ namespace RumDice.Module{
                 coreData.ReLoadRes(iniRes, moduleName);
             }
 
-            dataCenter.SaveFile<CharacterList>(characterList, location+list, ReadType:1);
             character = null;
             characterList = null;
         }

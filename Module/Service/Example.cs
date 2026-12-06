@@ -1,4 +1,4 @@
-﻿using RumDice.Framework;
+using RumDice.Framework;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -31,9 +31,9 @@ namespace RumDice.Module {
 
 
             // 如果我想要调用数据库，比如现在我想要取出系统的回复词表
-            var returnWords = (ReturnWordTable)DataCenter.Instance.GetObj("\\System\\Text\\ReturnWordTable.json");
+            var returnWords = DataCenter.Instance!.ReadFile<ReturnWordTable>("\\System\\Text\\ReturnWordTable.json")!;
             // 或者我也可以直接访问系统设置查看各种预制的文件位置
-            returnWords = (ReturnWordTable)DataCenter.Instance.GetObj(DataCenter.Instance.AppSetting.FileConfig.ReturnWordTable);
+            returnWords = DataCenter.Instance.ReadFile<ReturnWordTable>(DataCenter.Instance.AppSetting.FileConfig.ReturnWordTable)!;
 
 
             // 当需要日志服务的时候使用此方式获取一个RumLogger实例

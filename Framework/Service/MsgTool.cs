@@ -1,4 +1,4 @@
-﻿using RumDice.Core;
+using RumDice.Core;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 namespace RumDice.Framework {
     public class MsgTool : IMsgTool {
         public string GenerateMsg(string fullname, List<string> paramList,string returnWordName = "default") {
-            var returnWord = ((ReturnWordTable)DataCenter.Instance.GetObj(CoreData.Instance.Setting.FileConfig.ReturnWordTable)).table[fullname][returnWordName];
+            var returnWord = DataCenter.Instance!.ReadFile<ReturnWordTable>(CoreData.Instance!.Setting.FileConfig.ReturnWordTable)!.table[fullname][returnWordName];
 
             if (returnWord == null) {
                 RumLogger.Instance.Warn("MsgTool", "未找到回复词");
@@ -27,7 +27,7 @@ namespace RumDice.Framework {
         }
 
         public string GenerateMsg(string fullname, Dictionary<string, string> paramList, string returnWordName = "default") {
-            var returnWord = ((ReturnWordTable)DataCenter.Instance.GetObj(CoreData.Instance.Setting.FileConfig.ReturnWordTable)).table[fullname][returnWordName];
+            var returnWord = DataCenter.Instance!.ReadFile<ReturnWordTable>(CoreData.Instance!.Setting.FileConfig.ReturnWordTable)!.table[fullname][returnWordName];
 
             if (returnWord == null) {
                 RumLogger.Instance.Warn("MsgTool", "未找到回复词");

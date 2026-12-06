@@ -45,13 +45,6 @@ public sealed class RecordingSender
     });
 }
 
-// Reusable IDataCenter fault substitute; no credentials or actual file access.
-public sealed class FailingStorage
-{
-    public IOException Failure { get; } = new("injected file failure");
-    public IDataCenter Data => InterfaceStub.Create<IDataCenter>((_, _) => throw Failure);
-}
-
 public sealed class TemporaryDirectory : IDisposable
 {
     public string Root { get; } = Path.Combine(Path.GetTempPath(), "rumdice-tests-" + Guid.NewGuid().ToString("N"));

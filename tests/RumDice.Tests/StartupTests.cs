@@ -107,14 +107,20 @@ public sealed class StartupTests
         string root = Path.Combine(instance, "File");
         if (resources != "missing")
             Directory.CreateDirectory(root);
+        byte[]? originalDeckBytes = null;
+        byte[]? originalCharacterBytes = null;
         if (resources == "partial")
         {
             string deck = Directory.CreateDirectory(Path.Combine(root, "Deck")).FullName;
-            File.WriteAllText(Path.Combine(deck, "AllDeck.json"),
+            string deckPath = Path.Combine(deck, "AllDeck.json");
+            File.WriteAllText(deckPath,
                 """{"fileType":"Deck","readType":3,"table":{"existing":["untouched entry"]}}""");
+            originalDeckBytes = File.ReadAllBytes(deckPath);
             string characters = Directory.CreateDirectory(Path.Combine(root, "Character")).FullName;
-            File.WriteAllText(Path.Combine(characters, "CharacterList.json"),
+            string characterPath = Path.Combine(characters, "CharacterList.json");
+            File.WriteAllText(characterPath,
                 """{"fileType":"CharacterList","readType":1,"table":{"德洛莉丝":{"name":"德洛莉丝","table":{}}}}""");
+            originalCharacterBytes = File.ReadAllBytes(characterPath);
         }
 
         string config = Path.Combine(instance, "AppSetting.json");
@@ -190,7 +196,10 @@ public sealed class StartupTests
         var files = Directory.GetFiles(temp.Root, "*.json", SearchOption.AllDirectories);
         Assert.Equal(resources == "partial" ? 2 : 0, files.Length);
         if (resources == "partial")
-            Assert.Contains("untouched entry", File.ReadAllText(Path.Combine(root, "Deck", "AllDeck.json")));
+        {
+            Assert.Equal(originalDeckBytes, File.ReadAllBytes(Path.Combine(root, "Deck", "AllDeck.json")));
+            Assert.Equal(originalCharacterBytes, File.ReadAllBytes(Path.Combine(root, "Character", "CharacterList.json")));
+        }
     }
 
     private static async Task<(int Code, string Output, string Error)> Execute(string root, params string[] args)

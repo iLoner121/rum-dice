@@ -16,10 +16,4 @@ public sealed class SubstituteTests
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => sender.Client.SendMsgAsync("reply", new GroupMsg()).AsTask()));
         Assert.Empty(sender.Sent);
     }
-    [Fact] public void StorageFailureIsExplicitAndRepeatable()
-    {
-        var storage = new FailingStorage();
-        Assert.Same(storage.Failure, Assert.Throws<IOException>(() => storage.Data.ReadTxtFile("unused")));
-        Assert.Same(storage.Failure, Assert.Throws<IOException>(() => storage.Data.SaveTxtFile("text", name: "unused")));
-    }
 }
