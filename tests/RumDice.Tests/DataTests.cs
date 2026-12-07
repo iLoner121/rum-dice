@@ -32,9 +32,12 @@ public sealed class DataTests {
             return null;
         });
         var data = new DataCenter(logger);
+        string fullRoot = Path.GetFullPath(root);
+        string instanceRoot = Path.GetDirectoryName(fullRoot)!;
+        string repoName = Path.GetFileName(fullRoot);
         var settings = new AppSetting();
-        settings.FileConfig.RepositoryRoot = "";
-        data.Initialize(settings, root);
+        settings.FileConfig.RepositoryRoot = repoName;
+        data.Initialize(settings, instanceRoot);
         return (data, logs);
     }
 
@@ -72,8 +75,9 @@ public sealed class DataTests {
         Assert.Empty(data.GetFileIssues());
         Assert.Equal(["Character/bot.json", "Deck/AllDeck.json", "Deck/plain.json"], data.GetFilePaths());
 
-        var legacyDeck = Assert.IsType<Deck>(data.ReadFile<Deck>("\\Deck\\AllDeck.json"));
-        Assert.Equal(["a", "b"], legacyDeck.table["main"]);
+        var deck = Assert.IsType<Deck>(data.ReadFile<Deck>("Deck/AllDeck.json"));
+        Assert.Equal(["a", "b"], deck.table["main"]);
+        Assert.False(data.TryReadFile<Deck>("\\Deck\\AllDeck.json", out _));
         Assert.True(data.TryReadFile<Deck>("Deck/AllDeck", out var normalizedDeck));
         Assert.Equal("牌堆", normalizedDeck!.remark);
 
@@ -279,7 +283,8 @@ public sealed class DataTests {
         source.Text = "mutated-after-create";
         source.Items.Add("c");
 
-        Assert.True(data.TryReadFile<Document>("\\nested\\sample.json", out var loaded));
+        Assert.True(data.TryReadFile<Document>("nested/sample.json", out var loaded));
+        Assert.False(data.TryReadFile<Document>("\\nested\\sample.json", out _));
         Assert.Equal("朗姆骰 Unicode", loaded!.Text);
         Assert.Equal(["a", "b"], loaded.Items);
 
@@ -482,7 +487,7 @@ public sealed class DataTests {
     }
 
     [Fact]
-    public async Task ReadFilesInDirectoryMatchesSegmentBoundaryAndNormalizesLegacyBackslashPaths() {
+    public async Task ReadFilesInDirectoryMatchesSegmentBoundaryAndRejectsBackslashOrLeadingSlashPaths() {
         using var temp = new TemporaryDirectory();
         using var statics = new StaticScope();
         statics.Capture<DataCenter>();
@@ -497,13 +502,21 @@ public sealed class DataTests {
         var (data, _) = Create(root);
         await data.ScanAll();
 
-        var fromLegacy = data.ReadFilesInDirectory<Document>("\\Deck");
+        var fromBare = data.ReadFilesInDirectory<Document>("Deck");
         var fromSlash = data.ReadFilesInDirectory<Document>("Deck/");
-        Assert.Single(fromLegacy);
+        Assert.Single(fromBare);
         Assert.Single(fromSlash);
-        Assert.Equal("in-deck", fromLegacy[0].Text);
+        Assert.Equal("in-deck", fromBare[0].Text);
         Assert.Equal("in-deck", fromSlash[0].Text);
-        Assert.Equal(["Deck/a.json"], data.GetFilePaths("\\Deck"));
+        Assert.Equal(["Deck/a.json"], data.GetFilePaths("Deck"));
+        Assert.Equal(["Deck/a.json"], data.GetFilePaths("Deck/"));
+        Assert.Equal(["Deck/a.json", "DeckBackup/b.json"], data.GetFilePaths(""));
+        Assert.Equal(["Deck/a.json", "DeckBackup/b.json"], data.GetFilePaths(null));
+
+        Assert.Empty(data.ReadFilesInDirectory<Document>("\\Deck"));
+        Assert.Empty(data.ReadFilesInDirectory<Document>("/Deck"));
+        Assert.Empty(data.GetFilePaths("\\Deck"));
+        Assert.Empty(data.GetFilePaths("/Deck"));
     }
 
     [Fact]

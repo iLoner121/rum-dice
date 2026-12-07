@@ -31,7 +31,7 @@ namespace RumDice.Module {
 
 
             // 如果我想要调用数据库，比如现在我想要取出系统的回复词表
-            var returnWords = DataCenter.Instance!.ReadFile<ReturnWordTable>("\\System\\Text\\ReturnWordTable.json")!;
+            var returnWords = DataCenter.Instance!.ReadFile<ReturnWordTable>("System/Text/ReturnWordTable.json")!;
             // 或者我也可以直接访问系统设置查看各种预制的文件位置
             returnWords = DataCenter.Instance.ReadFile<ReturnWordTable>(DataCenter.Instance.AppSetting.FileConfig.ReturnWordTable)!;
 

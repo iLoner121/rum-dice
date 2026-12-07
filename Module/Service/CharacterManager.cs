@@ -19,7 +19,7 @@ namespace RumDice.Module{
         private string local = "RumDice.Module.ICharacterManager.{0}";
 
         public string ShowCharacterList(Post post){
-            if (!DataCenter.Instance!.TryReadFile<CharacterList>("\\Character\\CharacterList.json", out var c) || c is null)
+            if (!DataCenter.Instance!.TryReadFile<CharacterList>("Character/CharacterList.json", out var c) || c is null)
                 return "角色列表出错了！";
             string res = "";
             int cnt = 0;
@@ -38,8 +38,7 @@ namespace RumDice.Module{
             IRumLogger rumLogger = RumLogger.Instance;
             var coreData = CoreData.Instance;
             ReturnWordTable newRes = new ReturnWordTable();
-            string location = "\\Character";
-            string list = "\\CharacterList.json";
+            const string characterListPath = "Character/CharacterList.json";
 
             string name = "";
             foreach (char i in mt.GetTextMsg(post)){
@@ -47,7 +46,7 @@ namespace RumDice.Module{
                     break;
                 name += i;
             }
-            if (dataCenter is not null && dataCenter.TryReadFile<CharacterList>(location + list, out var loadedList) && loadedList is not null) {
+            if (dataCenter is not null && dataCenter.TryReadFile<CharacterList>(characterListPath, out var loadedList) && loadedList is not null) {
                 characterList = loadedList;
             }
             else {
@@ -72,13 +71,12 @@ namespace RumDice.Module{
         }
 
         public void Initialize(Post post){
-            string location = "\\Character";
-            string list = "\\CharacterList.json";
+            const string characterListPath = "Character/CharacterList.json";
             var coreData = CoreData.Instance;
             var dataCenter = DataCenter.Instance;
             string? KtoV = "";
 
-            if (dataCenter is null || !dataCenter.TryReadFile<CharacterList>(location + list, out var aggregate) || aggregate is null)
+            if (dataCenter is null || !dataCenter.TryReadFile<CharacterList>(characterListPath, out var aggregate) || aggregate is null)
                 return;
             characterList = aggregate;
             var otherCharacter = dataCenter.ReadFilesByType<Character>();

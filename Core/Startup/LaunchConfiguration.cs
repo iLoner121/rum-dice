@@ -33,7 +33,6 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
             "MaxThreadCount", "RecvWakeDuration", "SendWakeDuration", "MinDuration", "MaxDuration");
         var logging = ReadSection(json, "LoggerConfig");
         ValidateTypes(logging, "LoggerConfig", JTokenType.Boolean, "ShowDetail", "OutputDetail");
-        ValidateTypes(logging, "LoggerConfig", JTokenType.String, "Location");
         ValidateLogLevel(logging, "Level");
         ValidateLogLevel(logging, "OutputLevel");
         var files = ReadSection(json, "FileConfig");
@@ -42,8 +41,12 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
 
         var settings = json.ToObject<AppSetting>()!;
         ValidateRange(settings.UserConfig);
-        ValidateDirectory(path, "FileConfig.RepositoryRoot", settings.FileConfig.RepositoryRoot);
-        ValidateDirectory(path, "LoggerConfig.Location", settings.LoggerConfig.Location);
+        string instanceRoot = Path.GetDirectoryName(path)!;
+        ValidateRepositoryRoot(instanceRoot, settings.FileConfig.RepositoryRoot);
+        ValidateFixedLogDirectory(instanceRoot);
+        ValidateDataFilePath("FileConfig.ReturnWordTable", settings.FileConfig.ReturnWordTable);
+        ValidateDataFilePath("FileConfig.ReturnWordBackup", settings.FileConfig.ReturnWordBackup);
+        ValidateDataFilePath("FileConfig.DefaultRes", settings.FileConfig.DefaultRes);
 
         if (run && (server?.GetValue("QQbot", StringComparison.OrdinalIgnoreCase) is null ||
                     server.GetValue("KOOKbot", StringComparison.OrdinalIgnoreCase) is null))
@@ -124,15 +127,34 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
             throw new InvalidDataException("UserConfig.MinDuration and MaxDuration must be nonnegative and ordered, with MaxDuration below Int32.MaxValue.");
     }
 
-    private static void ValidateDirectory(string configPath, string field, string value)
+    private static void ValidateRepositoryRoot(string instanceRoot, string value)
     {
-        try
+        if (!StoragePathGuard.TryNormalizeRelativeDirectory(
+                value, allowEmpty: false, allowTrailingSlash: false, out string[] segments, out _) ||
+            !StoragePathGuard.TryResolveContainedPath(
+                instanceRoot, segments, checkFinalSegmentSymlink: true, out _))
         {
-            ConfiguredDirectory.Resolve(Path.GetDirectoryName(configPath)!, value);
+            throw new InvalidDataException(
+                "FileConfig.RepositoryRoot must be a non-empty relative directory path using '/' within the instance directory and cannot traverse symbolic links.");
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+    }
+
+    private static void ValidateFixedLogDirectory(string instanceRoot)
+    {
+        if (!StoragePathGuard.TryResolveContainedPath(
+                instanceRoot, ["Log"], checkFinalSegmentSymlink: true, out _))
         {
-            throw new InvalidDataException($"{field} must be a valid directory path on this system.");
+            throw new InvalidDataException(
+                "Log directory within the instance directory cannot be a symbolic link.");
+        }
+    }
+
+    private static void ValidateDataFilePath(string field, string value)
+    {
+        if (!StoragePathGuard.TryNormalizeRelativeFilePath(value, out _, out _))
+        {
+            throw new InvalidDataException(
+                $"{field} must be a relative JSON file path using '/' within FileConfig.RepositoryRoot.");
         }
     }
 }
