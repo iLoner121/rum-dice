@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 namespace RumDice.Framework {
     public class RumLogger : IRumLogger {
 
+        string? _instanceRoot;
         string? _path;
         LogLevel _logLevel;
         LogLevel _outputLevel;
@@ -51,17 +52,28 @@ namespace RumDice.Framework {
         /// <param name="lineNumber"></param>
         /// <param name="filePath"></param>
         private void WriteLogToFile(Exception ex, string logs, LogLevel logLevel = LogLevel.Error, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0, [CallerFilePath] string filePath = "") {
-            if (_path is null)
+            if (_path is null || _instanceRoot is null)
                 return;
-            var logPath = _path;
-            if (Directory.Exists(logPath) is false)
-                Directory.CreateDirectory(logPath);
-            logPath = Path.Combine(logPath, $"{DateTime.Now:yyyyMMdd}.log");
+            if (!StoragePathGuard.TryResolveContainedPath(_instanceRoot, ["Log"], checkFinalSegmentSymlink: true, out var logDir)) {
+                Console.Error.WriteLine("[RumLogger] 日志目录路径非法或包含符号链接，已跳过文件日志写入。");
+                return;
+            }
+            if (Directory.Exists(logDir) is false)
+                Directory.CreateDirectory(logDir);
+            if (StoragePathGuard.IsReparsePointOrSymlink(logDir)) {
+                Console.Error.WriteLine("[RumLogger] 日志目录为符号链接，已跳过文件日志写入。");
+                return;
+            }
+            var logPath = Path.Combine(logDir, $"{DateTime.Now:yyyyMMdd}.log");
+            if (StoragePathGuard.IsReparsePointOrSymlink(logPath)) {
+                Console.Error.WriteLine("[RumLogger] 日志目标文件为符号链接，已跳过文件日志写入。");
+                return;
+            }
             if (File.Exists(logPath) is false) {
                 using var streamLog = new FileStream(logPath, FileMode.CreateNew);
             }
             using var stream = new FileStream(logPath, FileMode.Append);
-            var writer = new StreamWriter(stream);
+            using var writer = new StreamWriter(stream);
             if (_outputDetail&&logLevel>LogLevel.Information) {
                 writer.Write($"时间:[{DateTime.Now}]\t\n日志等级:[{logLevel}]\t\n异常:{ex}\t\n日志:{logs}\t\n调用方法:[{memberName}]\t\n行号:[{lineNumber}]\t\n文件路径:[{filePath}]\r\r");
             } else {
@@ -69,7 +81,6 @@ namespace RumDice.Framework {
                 writer.Write($"[{DateTime.Now}]-[{logLevel}] -- 日志:{logs} || 异常:{wu}\r\r");
             }
             writer.Flush();
-            writer.Close();
         }
 
 
@@ -244,12 +255,14 @@ namespace RumDice.Framework {
         }
 
         public void Initialize(AppSetting appSetting, string RootDic) {
-            string repositoryPath = ConfiguredDirectory.Resolve(RootDic, appSetting.FileConfig.RepositoryRoot);
-            string logPath = ConfiguredDirectory.Resolve(RootDic, appSetting.LoggerConfig.Location);
-            string relativeLogPath = Path.GetRelativePath(repositoryPath, logPath);
-            bool logInsideRepository = !Path.IsPathRooted(relativeLogPath) &&
-                relativeLogPath != ".." && !relativeLogPath.StartsWith(".." + Path.DirectorySeparatorChar);
-            _path = logInsideRepository && !Directory.Exists(repositoryPath) ? null : logPath;
+            _instanceRoot = string.IsNullOrWhiteSpace(RootDic) ? null : Path.GetFullPath(RootDic);
+            if (_instanceRoot is not null &&
+                StoragePathGuard.TryResolveContainedPath(_instanceRoot, ["Log"], checkFinalSegmentSymlink: true, out string logPath)) {
+                _path = logPath;
+            } else {
+                _path = null;
+                Console.Error.WriteLine("[RumLogger] 日志目录路径非法或包含符号链接，已禁用文件日志写入。");
+            }
             _logLevel = appSetting.LoggerConfig.Level;
             _outputLevel = appSetting.LoggerConfig.OutputLevel;
             _showDetail = appSetting.LoggerConfig.ShowDetail;

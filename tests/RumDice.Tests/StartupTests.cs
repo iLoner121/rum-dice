@@ -53,6 +53,15 @@ public sealed class StartupTests
     [InlineData("{\"UserConfig\":{\"MinDuration\":10,\"MaxDuration\":1}}", "UserConfig.MinDuration")]
     [InlineData("{\"UserConfig\":{\"RecvWakeDuration\":0}}", "UserConfig.RecvWakeDuration")]
     [InlineData("{\"LoggerConfig\":{\"Level\":99}}", "LoggerConfig.Level")]
+    [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"\"}}", "FileConfig.RepositoryRoot")]
+    [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"\\\\File\"}}", "FileConfig.RepositoryRoot")]
+    [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"/tmp/outside\"}}", "FileConfig.RepositoryRoot")]
+    [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"../outside\"}}", "FileConfig.RepositoryRoot")]
+    [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"C:/outside\"}}", "FileConfig.RepositoryRoot")]
+    [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"File/\"}}", "FileConfig.RepositoryRoot")]
+    [InlineData("{\"FileConfig\":{\"ReturnWordTable\":\"../secret.json\"}}", "FileConfig.ReturnWordTable")]
+    [InlineData("{\"FileConfig\":{\"ReturnWordBackup\":\"/etc/passwd\"}}", "FileConfig.ReturnWordBackup")]
+    [InlineData("{\"FileConfig\":{\"DefaultRes\":\"\\\\System\\\\Text\\\\DefaultRes.json\"}}", "FileConfig.DefaultRes")]
     public async Task InvalidConfigurationFailsWithSafeDiagnostics(string json, string location)
     {
         using var temp = new TemporaryDirectory();
@@ -190,6 +199,7 @@ public sealed class StartupTests
         Assert.Equal((qqEnabled ? 1 : 0) + (kookEnabled ? 1 : 0), calls.Count);
         if (resources == "missing")
             Assert.False(Directory.Exists(root));
+        Assert.True(Directory.Exists(Path.Combine(instance, "Log")));
         if (!OperatingSystem.IsWindows())
             Assert.False(Directory.Exists(instance + @"\File"));
 

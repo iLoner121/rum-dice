@@ -55,7 +55,7 @@ namespace RumDice.Module {
 
         // 回复接口牌堆列表
         public string DeckList(Post post) {
-            if (!DataCenter.Instance!.TryReadFile<Deck>("\\Deck\\AllDeck.json", out var d) || d is null)
+            if (!DataCenter.Instance!.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             string decklist = "";
             int count= 0;
@@ -83,7 +83,7 @@ namespace RumDice.Module {
                 deckname = deckname.Substring(1);
             }
             // 查找是否有该牌堆
-            if (!DataCenter.Instance!.TryReadFile<Deck>("\\Deck\\AllDeck.json", out var d) || d is null)
+            if (!DataCenter.Instance!.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             if(!d.table.ContainsKey(deckname)) {
                 return "没有这个名字的牌堆哦";
@@ -95,7 +95,7 @@ namespace RumDice.Module {
 
         // 内置服务抽卡
         public string DrawCard(string command) {
-            if (!DataCenter.Instance!.TryReadFile<Deck>("\\Deck\\AllDeck.json", out var d) || d is null)
+            if (!DataCenter.Instance!.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "";
             var deckname = new MsgTool().GetMsgWithoutPrefix(command, "draw:");
 
@@ -117,11 +117,10 @@ namespace RumDice.Module {
         // 牌组功能初始化
         public void Initialize(Post post) {
             // 牌堆地址默认值
-            string location = "\\Deck";
-            string allDeck = "\\AllDeck.json";
+            const string allDeckPath = "Deck/AllDeck.json";
 
             var dataCenter = DataCenter.Instance;
-            if (dataCenter is null || !dataCenter.TryReadFile<Deck>(location + allDeck, out var aggregate) || aggregate is null)
+            if (dataCenter is null || !dataCenter.TryReadFile<Deck>(allDeckPath, out var aggregate) || aggregate is null)
                 return;
             deck = aggregate;
 
