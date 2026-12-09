@@ -7,28 +7,24 @@ using Xunit;
 
 namespace RumDice.Tests;
 
-public sealed class StoragePathBoundaryTests
-{
+public sealed class StoragePathBoundaryTests {
     [DataFileType("BoundaryDoc")]
-    public sealed class BoundaryDoc
-    {
+    public sealed class BoundaryDoc {
         public string Value { get; set; } = "";
     }
 
-    private static (DataCenter Data, ConcurrentQueue<string> Logs) CreateDataCenter(string instanceRoot, string repositoryRoot = "File")
-    {
+    private static (DataCenter Data, ConcurrentQueue<string> Logs) CreateDataCenter(string instanceRoot, string repositoryRoot = "File") {
         var logs = new ConcurrentQueue<string>();
-        var logger = InterfaceStub.Create<IRumLogger>((method, args) =>
-        {
+        var logger = InterfaceStub.Create<IRumLogger>((method, args) => {
             if (args is not null)
                 logs.Enqueue($"{method.Name}: {string.Join(" | ", args.Select(a => a?.ToString() ?? ""))}");
             return null;
         });
 
-        var data = new DataCenter(logger);
         var settings = new AppSetting();
         settings.FileConfig.RepositoryRoot = repositoryRoot;
-        data.Initialize(settings, instanceRoot);
+        var env = RuntimeEnv.Create(instanceRoot, settings);
+        var data = new DataCenter(logger, env);
         return (data, logs);
     }
 
@@ -78,11 +74,8 @@ public sealed class StoragePathBoundaryTests
     [InlineData("lpt9.backup.json")]
     [InlineData("Deck/CON.json")]
     [InlineData("CON/file.json")]
-    public void InvalidRelativeFilePathsAreRejectedConsistently(string badPath)
-    {
+    public void InvalidRelativeFilePathsAreRejectedConsistently(string badPath) {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         Directory.CreateDirectory(Path.Combine(temp.Root, "File"));
         var (data, _) = CreateDataCenter(temp.Root);
@@ -102,8 +95,7 @@ public sealed class StoragePathBoundaryTests
     [InlineData("nullable", "nullable.json")]
     [InlineData(".hidden.json", ".hidden.json")]
     [InlineData("a/b/c.JSON", "a/b/c.JSON")]
-    public void ValidRelativeFilePathsNormalizeDeterministically(string input, string expected)
-    {
+    public void ValidRelativeFilePathsNormalizeDeterministically(string input, string expected) {
         Assert.True(StoragePathGuard.TryNormalizeRelativeFilePath(input, out _, out string normalized));
         Assert.Equal(expected, normalized);
     }
@@ -121,26 +113,18 @@ public sealed class StoragePathBoundaryTests
     [InlineData("CON")]
     [InlineData("File/NUL")]
     [InlineData("File\nBad")]
-    public void DataCenterInitializeRejectsInvalidOrExternalRepositoryRoot(string badRepoRoot)
-    {
+    public void RuntimeEnvCreateRejectsInvalidOrExternalRepositoryRoot(string badRepoRoot) {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
-        var logger = InterfaceStub.Create<IRumLogger>((_, _) => null);
-        var data = new DataCenter(logger);
         var settings = new AppSetting();
         settings.FileConfig.RepositoryRoot = badRepoRoot;
 
-        Assert.Throws<ArgumentException>(() => data.Initialize(settings, temp.Root));
+        Assert.Throws<ArgumentException>(() => RuntimeEnv.Create(temp.Root, settings));
     }
 
     [Fact]
-    public async Task ScanAllSkipsDirectoryAndFileSymlinksWithoutLoadingOutsideJsonOrLeakingTargets()
-    {
+    public async Task ScanAllSkipsDirectoryAndFileSymlinksWithoutLoadingOutsideJsonOrLeakingTargets() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string instance = Directory.CreateDirectory(Path.Combine(temp.Root, "instance")).FullName;
         string repo = Directory.CreateDirectory(Path.Combine(instance, "File")).FullName;
@@ -186,11 +170,8 @@ public sealed class StoragePathBoundaryTests
     }
 
     [Fact]
-    public void TryCreateFileRejectsSymlinkParentAndDanglingSymlinkWithoutModifyingOutsideFilesOrLeakingExistence()
-    {
+    public void TryCreateFileRejectsSymlinkParentAndDanglingSymlinkWithoutModifyingOutsideFilesOrLeakingExistence() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string instance = Directory.CreateDirectory(Path.Combine(temp.Root, "instance")).FullName;
         string repo = Directory.CreateDirectory(Path.Combine(instance, "File")).FullName;
@@ -221,15 +202,13 @@ public sealed class StoragePathBoundaryTests
         Assert.False(data.TryCreateFile("escape/sub/deep.json", new BoundaryDoc { Value = "pwn" }, out var s3));
         Assert.Equal(CreateFileStatus.InvalidPath, s3);
 
-        if (danglingCreated)
-        {
+        if (danglingCreated) {
             Assert.False(data.TryCreateFile("dangling.json", new BoundaryDoc { Value = "pwn" }, out var s4));
             Assert.Equal(CreateFileStatus.InvalidPath, s4);
             Assert.False(File.Exists(Path.Combine(outside, "created-via-dangling.json")));
         }
 
-        if (existingLinkCreated)
-        {
+        if (existingLinkCreated) {
             Assert.False(data.TryCreateFile("link-existing.json", new BoundaryDoc { Value = "pwn" }, out var s5));
             Assert.Equal(CreateFileStatus.InvalidPath, s5);
         }
@@ -243,12 +222,8 @@ public sealed class StoragePathBoundaryTests
     }
 
     [Fact]
-    public async Task SymlinkedRepositoryRootAndLogDirectoryAreRejectedAcrossStartupDataCenterAndLogger()
-    {
+    public async Task SymlinkedRepositoryRootAndLogDirectoryAreRejectedAcrossStartupDataCenterAndLogger() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
-        statics.Capture<RumLogger>();
 
         string instance = Directory.CreateDirectory(Path.Combine(temp.Root, "instance")).FullName;
         string outsideData = Directory.CreateDirectory(Path.Combine(temp.Root, "outside-data")).FullName;
@@ -266,8 +241,7 @@ public sealed class StoragePathBoundaryTests
         Assert.Contains("FileConfig.RepositoryRoot", exRepo.Message);
         Assert.DoesNotContain("outside-data", exRepo.Message, StringComparison.OrdinalIgnoreCase);
 
-        var loggerStub = InterfaceStub.Create<IRumLogger>((_, _) => null);
-        Assert.Throws<ArgumentException>(() => new DataCenter(loggerStub).Initialize(new AppSetting(), instance));
+        Assert.Throws<ArgumentException>(() => RuntimeEnv.Create(instance, new AppSetting()));
 
         Directory.Delete(repoLink);
 
@@ -279,30 +253,32 @@ public sealed class StoragePathBoundaryTests
         Assert.Contains("Log directory", exLog.Message);
         Assert.DoesNotContain("outside-log", exLog.Message, StringComparison.OrdinalIgnoreCase);
 
-        var rumLogger = new RumLogger();
-        rumLogger.Initialize(new AppSetting(), instance);
-        rumLogger.Info("BoundaryTest", "must-not-write-outside");
-        Assert.Empty(Directory.GetFiles(outsideLog));
+        Assert.Throws<ArgumentException>(() => RuntimeEnv.Create(instance, new AppSetting()));
 
         Directory.Delete(logLink);
 
-        // 3. Runtime swap after DataCenter.Initialize: swapping <instance>/File to a symlink blocks ScanAll & TryCreateFile.
+        // 3. Runtime swap after RuntimeEnv/DataCenter/RumLogger creation:
+        //    swapping <instance>/File or <instance>/Log to symlinks blocks ScanAll, TryCreateFile, and file logging.
         var (data, logs) = CreateDataCenter(instance);
+        var rumLogger = new RumLogger(RuntimeEnv.Create(instance, new AppSetting()));
+
         Assert.True(TryCreateDirectoryLink(repoLink, outsideData));
+        Assert.True(TryCreateDirectoryLink(logLink, outsideLog));
+
         await data.ScanAll();
         Assert.Empty(data.GetFilePaths());
         Assert.False(data.TryCreateFile("new.json", new BoundaryDoc { Value = "x" }, out var status));
         Assert.Equal(CreateFileStatus.InvalidPath, status);
         Assert.False(File.Exists(Path.Combine(outsideData, "new.json")));
         Assert.DoesNotContain(logs, l => l.Contains("outside-data", StringComparison.OrdinalIgnoreCase));
+
+        rumLogger.Info("BoundaryTest", "must-not-write-outside");
+        Assert.Empty(Directory.GetFiles(outsideLog));
     }
 
     [Fact]
-    public void RejectedInputSanitizesControlCharactersInLogs()
-    {
+    public void RejectedInputSanitizesControlCharactersInLogs() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         Directory.CreateDirectory(Path.Combine(temp.Root, "File"));
         var (data, logs) = CreateDataCenter(temp.Root);
@@ -313,8 +289,7 @@ public sealed class StoragePathBoundaryTests
         Assert.Equal(CreateFileStatus.InvalidPath, status);
 
         Assert.NotEmpty(logs);
-        Assert.All(logs, line =>
-        {
+        Assert.All(logs, line => {
             Assert.DoesNotContain('\r', line);
             Assert.DoesNotContain('\n', line);
             Assert.DoesNotContain('\0', line);
@@ -323,16 +298,13 @@ public sealed class StoragePathBoundaryTests
     }
 
     [Fact]
-    public void ShippedAppSettingJsonPassesLaunchConfigurationValidation()
-    {
+    public void ShippedAppSettingJsonPassesLaunchConfigurationValidation() {
         string? dir = AppContext.BaseDirectory;
         string? appSettingPath = null;
-        while (dir is not null)
-        {
+        while (dir is not null) {
             string candidate = Path.Combine(dir, "AppSetting.json");
             string csproj = Path.Combine(dir, "RumDice.csproj");
-            if (File.Exists(candidate) && File.Exists(csproj))
-            {
+            if (File.Exists(candidate) && File.Exists(csproj)) {
                 appSettingPath = candidate;
                 break;
             }
@@ -347,22 +319,17 @@ public sealed class StoragePathBoundaryTests
         Assert.Equal("System/Text/DefaultRes.json", loaded.Settings.FileConfig.DefaultRes);
     }
 
-    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
-    {
-        try
-        {
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath) {
+        try {
             Directory.CreateSymbolicLink(linkPath, targetPath);
             return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             if (!OperatingSystem.IsWindows())
                 return false;
         }
 
         // On Windows without symlink privileges, fall back to a real NTFS Directory Junction (no admin required).
-        using var process = Process.Start(new ProcessStartInfo
-        {
+        using var process = Process.Start(new ProcessStartInfo {
             FileName = "cmd.exe",
             Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
             RedirectStandardOutput = true,
@@ -374,15 +341,11 @@ public sealed class StoragePathBoundaryTests
         return process?.ExitCode == 0 && Directory.Exists(linkPath);
     }
 
-    private static bool TryCreateFileSymlink(string linkPath, string targetPath)
-    {
-        try
-        {
+    private static bool TryCreateFileSymlink(string linkPath, string targetPath) {
+        try {
             File.CreateSymbolicLink(linkPath, targetPath);
             return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             return false;
         }
     }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -20,7 +20,6 @@ namespace RumDice.Framework {
     /// <summary>
     /// 处理信息的辅助类
     /// </summary>
-    [MyClass]
     public interface IMsgTool {
         /// <summary>
         /// 获取消息类型

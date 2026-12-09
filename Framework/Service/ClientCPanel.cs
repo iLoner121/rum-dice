@@ -1,4 +1,4 @@
-﻿using CSScripting;
+using CSScripting;
 using Microsoft.Extensions.DependencyInjection;
 using RumDice.Core;
 using System;
@@ -10,22 +10,18 @@ using System.Threading.Tasks;
 
 namespace RumDice.Framework {
     public class ClientCPanel : IClientCPanel {
-        readonly IMsgTool _msgTool = new MsgTool();
         readonly IRumLogger _logger;
         readonly IServiceProvider _serviceProvider;
-        readonly ICoreData _coreData;
+        readonly MatchCenter _matchCenter;
         readonly IServiceManager _serviceManager;
         IMsgPipeline _messagePipeline;
         IEventManager _eventManager;
 
-        public static ClientCPanel Instance;
-
-        public ClientCPanel(IRumLogger logger, IServiceProvider serviceProvider, ICoreData coreData, IServiceManager serviceManager) {
+        public ClientCPanel(IRumLogger logger, IServiceProvider serviceProvider, MatchCenter matchCenter, IServiceManager serviceManager) {
             _logger = logger;
             _serviceProvider = serviceProvider;
-            _coreData = coreData;
+            _matchCenter = matchCenter;
             _serviceManager = serviceManager;
-            Instance = this;
         }
 
 
@@ -38,7 +34,7 @@ namespace RumDice.Framework {
                 _logger.Error(ex, "该消息无法转换为Msg类型，无法生成回信包");
                 return;
             }
-            Send send = _msgTool.MakeSend(s, post);
+            Send send = MsgHelper.MakeSend(s, post);
             SendMsg(new List<Send> { send }, post);
         }
 
@@ -73,7 +69,7 @@ namespace RumDice.Framework {
                 _logger.Error(ex, "该消息无法转换为Msg类型，无法生成回信包");
                 return;
             }
-            Send send = _msgTool.MakeSend(s, post);
+            Send send = MsgHelper.MakeSend(s, post);
             await SendMsgAsync(new List<Send> { send }, post);
         }
 
@@ -105,7 +101,7 @@ namespace RumDice.Framework {
         public List<Send> SplitSend(Send send, Post post) {
             string msg = send.Msg;
             var splitMsg = msg.Split("(split)");
-            List<Send> res = new MsgTool().MakeSend(splitMsg.ToList(), send);
+            List<Send> res = MsgHelper.MakeSend(splitMsg.ToList(), send);
 
             _logger.Debug("EventManager", "回复语句已分段完毕");
             return res;
@@ -146,7 +142,7 @@ namespace RumDice.Framework {
                     int tryTimes = 0;
                     do {
                         // 产生匹配词
-                        foreach (var method in _coreData.ServiceTable) {
+                        foreach (var method in _matchCenter.ServiceTable) {
                             if (tmatch.StartsWith(method.Key, StringComparison.OrdinalIgnoreCase)) {
                                 string? rep = null;
                                 try {

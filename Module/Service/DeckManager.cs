@@ -13,6 +13,15 @@ namespace RumDice.Module {
     public class DeckManager :IDeckManager {
         // 该实例仅用于初始化，平时会被设为null
         private Deck? deck;
+        private readonly DataCenter _dataCenter;
+        private readonly IRumLogger _logger;
+        private readonly IMsgTool _msgTool;
+
+        public DeckManager(DataCenter dataCenter, IRumLogger logger, IMsgTool msgTool) {
+            _dataCenter = dataCenter;
+            _logger = logger;
+            _msgTool = msgTool;
+        }
 
         // 有权重的抽牌
         string DrawWithWeight(List<string> list) {
@@ -36,7 +45,7 @@ namespace RumDice.Module {
             int weightAll = 0;
             foreach (int w in weight) {
                 if (w < 0) {
-                    RumLogger.Instance.Warn("DrawCard", "权重数值出错");
+                    _logger.Warn("DrawCard", "权重数值出错");
                     return "";
                 }
                 weightAll += w;
@@ -55,7 +64,7 @@ namespace RumDice.Module {
 
         // 回复接口牌堆列表
         public string DeckList(Post post) {
-            if (!DataCenter.Instance!.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
+            if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             string decklist = "";
             int count= 0;
@@ -69,35 +78,34 @@ namespace RumDice.Module {
             var pl = new Dictionary<string, string>();
             pl.Add("牌堆列表", decklist);
             pl.Add("牌堆数量", ""+count);
-            return new MsgTool().GenerateMsg("RumDice.Module.IDeckManager.DeckList", pl);
+            return _msgTool.GenerateMsg("RumDice.Module.IDeckManager.DeckList", pl);
         }
 
         // 回复接口抽卡
         public string DrawCard(Post post) {
-            var mt = new MsgTool();
-            var msg = mt.GetTextMsg(post);
-            var deckname = mt.GetMsgWithoutPrefix(msg, "draw");
+            var msg = _msgTool.GetTextMsg(post);
+            var deckname = _msgTool.GetMsgWithoutPrefix(msg, "draw");
             bool isRepeat = false;
             if(deckname.StartsWith('%')) {
                 isRepeat = true;
                 deckname = deckname.Substring(1);
             }
             // 查找是否有该牌堆
-            if (!DataCenter.Instance!.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
+            if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             if(!d.table.ContainsKey(deckname)) {
                 return "没有这个名字的牌堆哦";
             }
             // 将回复字符串的结果替换为内置服务
             string res = "{" + (isRepeat ? "%draw:" : "draw:") + deckname + "}";
-            return mt.GenerateMsg("RumDice.Module.IDeckManager.DrawCard", new List<string> { res });
+            return _msgTool.GenerateMsg("RumDice.Module.IDeckManager.DrawCard", new List<string> { res });
         }
 
         // 内置服务抽卡
         public string DrawCard(string command) {
-            if (!DataCenter.Instance!.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
+            if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "";
-            var deckname = new MsgTool().GetMsgWithoutPrefix(command, "draw:");
+            var deckname = _msgTool.GetMsgWithoutPrefix(command, "draw:");
 
             // 寻找匹配牌组
             foreach (var t in d.table) {
@@ -119,8 +127,7 @@ namespace RumDice.Module {
             // 牌堆地址默认值
             const string allDeckPath = "Deck/AllDeck.json";
 
-            var dataCenter = DataCenter.Instance;
-            if (dataCenter is null || !dataCenter.TryReadFile<Deck>(allDeckPath, out var aggregate) || aggregate is null)
+            if (!_dataCenter.TryReadFile<Deck>(allDeckPath, out var aggregate) || aggregate is null)
                 return;
             deck = aggregate;
 
@@ -139,7 +146,7 @@ namespace RumDice.Module {
             // 设置remark
             deck.remark = (deck.remark == null||deck.remark==string.Empty) ? "汇总牌堆" : deck.remark;
             // 用本地其他牌堆的内容填补汇总牌堆
-            var otherDeck = dataCenter.ReadFilesByType<Deck>();
+            var otherDeck = _dataCenter.ReadFilesByType<Deck>();
             foreach(var item in otherDeck) {
                 foreach (var sd in item.table) {
                     // 如果有相同的牌堆名称，则将内容不保留重复项地合并

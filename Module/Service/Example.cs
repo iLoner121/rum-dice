@@ -8,6 +8,18 @@ using System.Threading.Tasks;
 
 namespace RumDice.Module {
     public class Example : IExample {
+        private readonly DataCenter _dataCenter;
+        private readonly RuntimeEnv _env;
+        private readonly IRumLogger _logger;
+        private readonly IMsgTool _msgTool;
+
+        public Example(DataCenter dataCenter, RuntimeEnv env, IRumLogger logger, IMsgTool msgTool) {
+            _dataCenter = dataCenter;
+            _env = env;
+            _logger = logger;
+            _msgTool = msgTool;
+        }
+
         /// <summary>
         /// 实例服务Echo
         /// </summary>
@@ -17,9 +29,8 @@ namespace RumDice.Module {
             // 用显式将post转换为各种Message格式（详见文档内的各种内置格式的说明）
             var baseMessage = (BaseMsg)post;
 
-            // 利用MessageTool处理信息
-            IMsgTool messageTool = new MsgTool();
-            string echo = messageTool.GetMsgWithoutPrefix(post, "echo");
+            // 利用注入的 IMsgTool 处理信息
+            string echo = _msgTool.GetMsgWithoutPrefix(post, "echo");
 
             /* 
              *使用MessageTool的GenerateMessage方法生成消息
@@ -27,23 +38,20 @@ namespace RumDice.Module {
              *当然你也可以绕过这一步，直接返回自己想要的字符串
              *但是我十分建议你用我提供这个方法
             */
-            echo = new MsgTool().GenerateMsg("RumDice.Module.IExample.TestEcho", new List<string> { echo });
+            echo = _msgTool.GenerateMsg("RumDice.Module.IExample.TestEcho", new List<string> { echo });
 
 
-            // 如果我想要调用数据库，比如现在我想要取出系统的回复词表
-            var returnWords = DataCenter.Instance!.ReadFile<ReturnWordTable>("System/Text/ReturnWordTable.json")!;
-            // 或者我也可以直接访问系统设置查看各种预制的文件位置
-            returnWords = DataCenter.Instance.ReadFile<ReturnWordTable>(DataCenter.Instance.AppSetting.FileConfig.ReturnWordTable)!;
+            // 通过构造函数注入的 DataCenter 与 RuntimeEnv 读取配置和资源
+            var returnWords = _dataCenter.ReadFile<ReturnWordTable>("System/Text/ReturnWordTable.json")!;
+            returnWords = _dataCenter.ReadFile<ReturnWordTable>(_env.Setting.FileConfig.ReturnWordTable)!;
 
 
-            // 当需要日志服务的时候使用此方式获取一个RumLogger实例
-            // 请注意RumLogger为一个单例，请不要new出它的新实例，它会缺少正确的初始化数据
-            IRumLogger logger = RumLogger.Instance;
+            // 通过构造函数注入的 IRumLogger 记录日志
             string word = returnWords.table["RumDice.Module.IExample.TestEcho"]["default"];
-            logger.Debug("echo", $"echo测试程序默认的返回词是：{word}");
+            _logger.Debug("echo", $"echo测试程序默认的返回词是：{word}");
 
             // MessageTool可以根据post的类型自动制作相应的回复包（群聊/私聊）
-            Send send = messageTool.MakeSend(echo, post);
+            Send send = _msgTool.MakeSend(echo, post);
 
             // 返回消息
             return send;
@@ -54,16 +62,16 @@ namespace RumDice.Module {
         }
 
         public Send TestKeyWord2(Post post) {
-            var msg = new MsgTool().GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord2的参数" });
-            var send = new MsgTool().MakeSend(msg, post);
+            var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord2的参数" });
+            var send = _msgTool.MakeSend(msg, post);
             return send; 
         }
 
         public List<Send> TestKeyWord3(Post post) {
             //Send send = new Send();
             // send.GroupID=11111111111;
-            var msg = new MsgTool().GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord3的参数" });
-            var sends = new MsgTool().MakeSend(new List<string> { msg }, post);
+            var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord3的参数" });
+            var sends = _msgTool.MakeSend(new List<string> { msg }, post);
             return sends;
         }
 

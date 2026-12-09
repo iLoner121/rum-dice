@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using RumDice.Framework;
 using System;
 using System.Collections.Concurrent;
@@ -25,7 +25,7 @@ namespace RumDice.Core {
         int _recvWakeDuration;
         int _sendWakeDuration;
 
-        readonly ICoreData coreData;
+        readonly RuntimeEnv _env;
         readonly IEventManager _eventManager;
         readonly QQClientConnector _qqConnector;
         readonly KookClientConnector _kookConnector;
@@ -36,8 +36,8 @@ namespace RumDice.Core {
         Random random = new Random();
 
 
-        public MsgPipeline(ICoreData coreData, IEventManager eventManager, QQClientConnector qqConnector, IRumLogger logger, KookClientConnector kookConnector) {
-            this.coreData = coreData;
+        public MsgPipeline(RuntimeEnv env, IEventManager eventManager, QQClientConnector qqConnector, IRumLogger logger, KookClientConnector kookConnector) {
+            _env = env;
             _eventManager = eventManager;
             _qqConnector = qqConnector;
             _logger = logger;
@@ -47,10 +47,10 @@ namespace RumDice.Core {
 
 
         public async ValueTask Initialize(int mode) {
-            _minDuration = coreData.Setting.UserConfig.MinDuration;
-            _maxDuration = coreData.Setting.UserConfig.MaxDuration;
-            _recvWakeDuration= coreData.Setting.UserConfig.RecvWakeDuration;
-            _sendWakeDuration=coreData.Setting.UserConfig.SendWakeDuration;
+            _minDuration = _env.Setting.UserConfig.MinDuration;
+            _maxDuration = _env.Setting.UserConfig.MaxDuration;
+            _recvWakeDuration= _env.Setting.UserConfig.RecvWakeDuration;
+            _sendWakeDuration=_env.Setting.UserConfig.SendWakeDuration;
             _recvTimer = new System.Threading.Timer(HandleRecvQueue, null, 1000, _recvWakeDuration);
             _sendTimer = new System.Threading.Timer(HandleSendQueue, null, 1000, _sendWakeDuration);
             _mode=mode;
@@ -67,7 +67,7 @@ namespace RumDice.Core {
             int n = 0;
             while (_recvQueue.TryDequeue(out var item)) {
                 // 等待线程池空闲
-                if (ThreadPool.ThreadCount > coreData.Setting.UserConfig.MaxThreadCount) {
+                if (ThreadPool.ThreadCount > _env.Setting.UserConfig.MaxThreadCount) {
                     Task.Delay(100).Wait();
                 }
                 // 转发消息

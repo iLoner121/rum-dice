@@ -7,8 +7,7 @@ using RumDice.Framework;
 
 namespace RumDice.Core.Startup;
 
-public class Startup
-{
+public class Startup {
     private const string Usage =
         "Usage: RumDice run|check [--config <absolute-file> | --instance-dir <absolute-directory>]\n" +
         "       RumDice --help | --version";
@@ -17,10 +16,8 @@ public class Startup
         ExecuteAsync(args, AppContext.BaseDirectory, Console.Out, Console.Error);
 
     internal static async Task<int> ExecuteAsync(string[] args, string applicationDirectory,
-        TextWriter output, TextWriter error, Func<LaunchConfiguration, Task>? runHost = null)
-    {
-        if (args is ["--version"])
-        {
+        TextWriter output, TextWriter error, Func<LaunchConfiguration, Task>? runHost = null) {
+        if (args is ["--version"]) {
             var assembly = typeof(Startup).Assembly;
             string version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                 ?? assembly.GetName().Version!.ToString();
@@ -28,14 +25,12 @@ public class Startup
             return 0;
         }
 
-        if (args is ["--help"] or ["-h"] || args.Length == 0)
-        {
+        if (args is ["--help"] or ["-h"] || args.Length == 0) {
             output.WriteLine(Usage);
             return 0;
         }
 
-        if (!TryGetConfigPath(args, applicationDirectory, out var configPath))
-        {
+        if (!TryGetConfigPath(args, applicationDirectory, out var configPath)) {
             error.WriteLine("Invalid mode or config option. Specify one fully qualified path.");
             error.WriteLine(Usage);
             return 2;
@@ -43,14 +38,10 @@ public class Startup
 
         string mode = args[0];
         LaunchConfiguration config;
-        try
-        {
+        try {
             config = LaunchConfiguration.Load(configPath, mode == "run");
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
-        {
-            string details = ex switch
-            {
+        } catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException) {
+            string details = ex switch {
                 InvalidDataException invalid => invalid.Message,
                 JsonReaderException reader => $"Invalid JSON at line {reader.LineNumber}, column {reader.LinePosition}.",
                 JsonException => "Invalid value in the configuration. Check field types and ranges.",
@@ -62,25 +53,19 @@ public class Startup
             return 1;
         }
 
-        if (mode == "check")
-        {
+        if (mode == "check") {
             output.WriteLine($"Configuration OK: {config.ConfigPath}");
             return 0;
         }
 
-        try
-        {
-            if (runHost is null)
-            {
+        try {
+            if (runHost is null) {
                 // RunAsync owns disposal, including console lifetime registrations.
                 await BuildHost(config, applicationDirectory).RunAsync();
-            }
-            else
+            } else
                 await runHost(config);
             return 0;
-        }
-        catch (Exception)
-        {
+        } catch (Exception) {
             error.WriteLine($"run: {config.ConfigPath}: Host startup failed. Check the configured directories, platform endpoints and credentials.");
             return 1;
         }
@@ -92,19 +77,18 @@ public class Startup
             .UseContentRoot(applicationDirectory)
             .UseConsoleLifetime()
             .ConfigureLogging(logging => logging.ClearProviders())
-            .ConfigureServices(services =>
-            {
-                services.AddSingleton(config.Settings);
-                services.AddSingleton<ICoreData>(provider =>
-                    new CoreData(provider.GetRequiredService<DataCenter>(), provider.GetRequiredService<IRumLogger>(),
-                        config.Settings, config.RootDirectory));
+            .ConfigureServices(services => {
+                services.AddSingleton(config.Env);
+                services.AddSingleton<IRumLogger, RumLogger>();
+                services.AddSingleton<DataCenter>();
+                services.AddSingleton<ReturnWordStore>();
+                services.AddSingleton<IMsgTool, MsgTool>();
+                services.AddSingleton<MatchCenter>();
                 services.AddSingleton<IEventManager, EventManager>();
                 services.AddSingleton<IServiceManager, ServiceManager>();
                 services.AddSingleton<QQClientConnector>();
                 services.AddSingleton<KookClientConnector>();
-                services.AddSingleton<DataCenter>();
                 services.AddSingleton<IMsgPipeline, MsgPipeline>();
-                services.AddSingleton<IRumLogger, RumLogger>();
                 services.AddSingleton<IRumTimer, RumTimer>();
                 services.AddSingleton<IClientCPanel, ClientCPanel>();
                 services.AddHostedService<Initializer>();
@@ -112,8 +96,7 @@ public class Startup
             })
             .Build();
 
-    private static bool TryGetConfigPath(string[] args, string applicationDirectory, out string configPath)
-    {
+    private static bool TryGetConfigPath(string[] args, string applicationDirectory, out string configPath) {
         configPath = Path.Combine(applicationDirectory, "AppSetting.json");
         if (args[0] is not ("run" or "check"))
             return false;
@@ -123,14 +106,11 @@ public class Startup
             !Path.IsPathFullyQualified(args[2]))
             return false;
 
-        try
-        {
+        try {
             string selected = Path.GetFullPath(args[2]);
             configPath = args[1] == "--config" ? selected : Path.Combine(selected, "AppSetting.json");
             return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
+        } catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) {
             return false;
         }
     }

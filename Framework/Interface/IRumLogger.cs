@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -16,13 +16,6 @@ namespace RumDice.Framework {
         void Error(Exception ex, string logs, LogLevel logLevel = LogLevel.Error, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0, [CallerFilePath] string filePath = "");
         void Fatal(Exception ex, string logs, LogLevel logLevel = LogLevel.Fatal, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0, [CallerFilePath] string filePath = "");
         void SetLogLevel(LogLevel logLevel);
-
-        /// <summary>
-        /// 初始化
-        /// </summary>
-        /// <param name="appSetting"></param>
-        /// <param name="RootDic"></param>
-        void Initialize(AppSetting appSetting,string RootDic);
 
     }
 }

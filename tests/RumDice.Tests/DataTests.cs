@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
 using Newtonsoft.Json.Linq;
-using RumDice.Core;
 using RumDice.Framework;
 using RumDice.Module;
 using Xunit;
@@ -31,21 +30,19 @@ public sealed class DataTests {
                 logs.Enqueue($"{method.Name}: {string.Join(" | ", args.Select(a => a?.ToString() ?? ""))}");
             return null;
         });
-        var data = new DataCenter(logger);
         string fullRoot = Path.GetFullPath(root);
         string instanceRoot = Path.GetDirectoryName(fullRoot)!;
         string repoName = Path.GetFileName(fullRoot);
         var settings = new AppSetting();
         settings.FileConfig.RepositoryRoot = repoName;
-        data.Initialize(settings, instanceRoot);
+        var env = RuntimeEnv.Create(instanceRoot, settings);
+        var data = new DataCenter(logger, env);
         return (data, logs);
     }
 
     [Fact]
     public async Task ScanAndReadValidJsonPreservesSourceBytesAndHandlesUtf8Bom() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Path.Combine(temp.Root, "repository");
         string deckDir = Directory.CreateDirectory(Path.Combine(root, "Deck")).FullName;
@@ -108,8 +105,6 @@ public sealed class DataTests {
     [Fact]
     public async Task CorruptTruncatedNonObjectAndInvalidMetadataProduceLocatableIssuesWithoutBlockingValidFiles() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         var files = new Dictionary<string, string> {
@@ -163,8 +158,6 @@ public sealed class DataTests {
     [Fact]
     public async Task TypeMismatchAndDeserializationFailureReturnFalseWithLocatableLogs() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         File.WriteAllText(Path.Combine(root, "typed.json"),
@@ -207,8 +200,6 @@ public sealed class DataTests {
     [Fact]
     public async Task ReadUsesStartupSnapshotIgnoresReadTypeAndAppliesExternalChangesOnlyAfterRestart() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         string mode1 = Path.Combine(root, "mode1.json");
@@ -254,8 +245,6 @@ public sealed class DataTests {
     [Fact]
     public async Task ScanAllOnMissingRootDirectorySucceedsWithoutCreatingDirectory() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Path.Combine(temp.Root, "missing-repo");
         var (data, _) = Create(root);
@@ -269,8 +258,6 @@ public sealed class DataTests {
     [Fact]
     public void TryCreateFileWritesJsonWithoutReadTypeAndMakesEntryImmediatelyReadable() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Path.Combine(temp.Root, "repository");
         var (data, _) = Create(root);
@@ -312,8 +299,6 @@ public sealed class DataTests {
     [Fact]
     public async Task TryCreateFileReturnsAlreadyExistsAndPreservesOriginalBytesAndSnapshot() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         string scannedPath = Path.Combine(root, "existing.json");
@@ -353,8 +338,6 @@ public sealed class DataTests {
     [Fact]
     public void TryCreateFileFailuresLeaveNoPartialTargetOrTempFileAndDoNotPolluteSnapshot() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         var (data, _) = Create(root);
@@ -394,8 +377,6 @@ public sealed class DataTests {
     [Trait("Category", "Concurrency")]
     public async Task ConcurrentTryCreateFileToSeparateAndSamePathsPreservesConsistency() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         var (data, _) = Create(root);
@@ -440,8 +421,6 @@ public sealed class DataTests {
     [Trait("Category", "Concurrency")]
     public async Task RepeatedAndConcurrentReadsReturnIndependentInstancesAndHideInternalNodeTree() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Directory.CreateDirectory(Path.Combine(temp.Root, "repository")).FullName;
         File.WriteAllText(Path.Combine(root, "deck.json"),
@@ -489,8 +468,6 @@ public sealed class DataTests {
     [Fact]
     public async Task ReadFilesInDirectoryMatchesSegmentBoundaryAndRejectsBackslashOrLeadingSlashPaths() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<DataCenter>();
 
         string root = Path.Combine(temp.Root, "repository");
         Directory.CreateDirectory(Path.Combine(root, "Deck"));
@@ -520,11 +497,8 @@ public sealed class DataTests {
     }
 
     [Fact]
-    public async Task CoreDataLoadsAndReloadsReturnWordsInMemoryWithoutModifyingDiskFiles() {
+    public async Task ReturnWordStoreLoadsAndReloadsReturnWordsInMemoryWithoutModifyingDiskFiles() {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<CoreData>();
-        statics.Capture<DataCenter>();
 
         string textDir = Directory.CreateDirectory(Path.Combine(temp.Root, "File", "System", "Text")).FullName;
         string primaryPath = Path.Combine(textDir, "ReturnWordTable.json");
@@ -546,25 +520,25 @@ public sealed class DataTests {
         byte[] defaultBytes = File.ReadAllBytes(defaultPath);
 
         var settings = new AppSetting();
+        var env = RuntimeEnv.Create(temp.Root, settings);
         var logger = InterfaceStub.Create<IRumLogger>((_, _) => null);
-        var dataCenter = new DataCenter(logger);
-        dataCenter.Initialize(settings, temp.Root);
+        var dataCenter = new DataCenter(logger, env);
         await dataCenter.ScanAll();
 
-        var coreData = new CoreData(dataCenter, logger, settings, temp.Root);
-        coreData.FuncTable["cmd.a"] = new MyMethodInfo(typeof(DataTests).GetMethod(nameof(Create), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!);
-        coreData.FuncTable["cmd.b"] = new MyMethodInfo(typeof(DataTests).GetMethod(nameof(Create), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!);
+        var store = new ReturnWordStore(dataCenter, env, logger);
 
-        await coreData.LoadReturnWord();
-        Assert.NotNull(coreData.ActiveReturnWordTable);
-        Assert.Equal("primary-a", coreData.ActiveReturnWordTable!.table["cmd.a"]["default"]);
-        Assert.Equal("{0}", coreData.ActiveReturnWordTable.table["cmd.b"]["default"]);
+        await store.LoadAsync(["cmd.a", "cmd.b"], new Dictionary<string, string> { ["a"] = "cmd.a" });
+        Assert.NotNull(store.ActiveReturnWordTable);
+        Assert.Equal("primary-a", store.ActiveReturnWordTable!.table["cmd.a"]["default"]);
+        Assert.Equal("{0}", store.ActiveReturnWordTable.table["cmd.b"]["default"]);
+        Assert.True(store.TryResolveCommandKey("a", out var resolved));
+        Assert.Equal("cmd.a", resolved);
 
         var customRes = new ReturnWordTable();
         customRes.table["cmd.a"] = new Dictionary<string, string> { ["default"] = "persona-a" };
-        await coreData.ReLoadRes(customRes, "Test");
-        Assert.Equal("persona-a", coreData.ActiveReturnWordTable!.table["cmd.a"]["default"]);
-        Assert.Equal("default-b", coreData.ActiveReturnWordTable.table["cmd.b"]["default"]);
+        await store.ReLoadRes(customRes, "Test");
+        Assert.Equal("persona-a", store.ActiveReturnWordTable!.table["cmd.a"]["default"]);
+        Assert.Equal("default-b", store.ActiveReturnWordTable.table["cmd.b"]["default"]);
 
         Assert.Equal(primaryBytes, File.ReadAllBytes(primaryPath));
         Assert.Equal(backupBytes, File.ReadAllBytes(backupPath));
