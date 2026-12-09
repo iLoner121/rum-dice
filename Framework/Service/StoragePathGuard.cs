@@ -2,14 +2,12 @@ using System.Text;
 
 namespace RumDice.Framework;
 
-internal static class StoragePathGuard
-{
+internal static class StoragePathGuard {
     private const int MaxLogInputLength = 256;
 
     private static readonly char[] OsInvalidFileNameChars = Path.GetInvalidFileNameChars();
 
-    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase) {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
@@ -20,8 +18,7 @@ internal static class StoragePathGuard
         bool allowEmpty,
         bool allowTrailingSlash,
         out string[] segments,
-        out string normalized)
-    {
+        out string normalized) {
         segments = Array.Empty<string>();
         normalized = string.Empty;
 
@@ -34,8 +31,7 @@ internal static class StoragePathGuard
         if (string.IsNullOrWhiteSpace(raw))
             return false;
 
-        foreach (char c in raw)
-        {
+        foreach (char c in raw) {
             if (IsControlChar(c) || c == '\\' || c == ':')
                 return false;
         }
@@ -44,8 +40,7 @@ internal static class StoragePathGuard
             return false;
 
         string candidate = raw;
-        if (candidate.EndsWith('/'))
-        {
+        if (candidate.EndsWith('/')) {
             if (!allowTrailingSlash)
                 return false;
 
@@ -55,8 +50,7 @@ internal static class StoragePathGuard
         }
 
         string[] parts = candidate.Split('/');
-        foreach (string part in parts)
-        {
+        foreach (string part in parts) {
             if (!IsValidSegment(part))
                 return false;
         }
@@ -69,19 +63,16 @@ internal static class StoragePathGuard
     public static bool TryNormalizeRelativeFilePath(
         string? raw,
         out string[] segments,
-        out string relativePath)
-    {
+        out string relativePath) {
         segments = Array.Empty<string>();
         relativePath = string.Empty;
 
         if (!TryNormalizeRelativeDirectory(raw, allowEmpty: false, allowTrailingSlash: false, out segments, out _))
             return false;
 
-        if (!segments[^1].EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-        {
+        if (!segments[^1].EndsWith(".json", StringComparison.OrdinalIgnoreCase)) {
             string withExtension = segments[^1] + ".json";
-            if (!IsValidSegment(withExtension))
-            {
+            if (!IsValidSegment(withExtension)) {
                 segments = Array.Empty<string>();
                 return false;
             }
@@ -92,8 +83,7 @@ internal static class StoragePathGuard
         return true;
     }
 
-    public static bool IsValidSegment(string? segment)
-    {
+    public static bool IsValidSegment(string? segment) {
         if (string.IsNullOrEmpty(segment))
             return false;
 
@@ -103,11 +93,9 @@ internal static class StoragePathGuard
         if (segment[^1] is ' ' or '.')
             return false;
 
-        foreach (char c in segment)
-        {
+        foreach (char c in segment) {
             if (IsControlChar(c) ||
-                c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*')
-            {
+                c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*') {
                 return false;
             }
         }
@@ -123,38 +111,26 @@ internal static class StoragePathGuard
         return true;
     }
 
-    public static bool IsReparsePointOrSymlink(string path)
-    {
-        try
-        {
+    public static bool IsReparsePointOrSymlink(string path) {
+        try {
             var fileInfo = new FileInfo(path);
             if (fileInfo.LinkTarget is not null)
                 return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-        {
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) {
             return true;
         }
 
-        try
-        {
-            if (File.Exists(path) || Directory.Exists(path))
-            {
+        try {
+            if (File.Exists(path) || Directory.Exists(path)) {
                 var attributes = File.GetAttributes(path);
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     return true;
             }
-        }
-        catch (FileNotFoundException)
-        {
+        } catch (FileNotFoundException) {
             return false;
-        }
-        catch (DirectoryNotFoundException)
-        {
+        } catch (DirectoryNotFoundException) {
             return false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-        {
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) {
             return true;
         }
 
@@ -165,14 +141,12 @@ internal static class StoragePathGuard
         string baseDirectory,
         string[] segments,
         bool checkFinalSegmentSymlink,
-        out string fullPath)
-    {
+        out string fullPath) {
         fullPath = string.Empty;
         if (string.IsNullOrWhiteSpace(baseDirectory) || segments.Length == 0)
             return false;
 
-        try
-        {
+        try {
             string fullBase = Path.GetFullPath(baseDirectory);
             string basePrefix = fullBase.EndsWith(Path.DirectorySeparatorChar)
                 ? fullBase
@@ -185,8 +159,7 @@ internal static class StoragePathGuard
             string current = fullBase;
             bool stillExistingOnDisk = Directory.Exists(fullBase);
 
-            for (int i = 0; i < segments.Length; i++)
-            {
+            for (int i = 0; i < segments.Length; i++) {
                 string segment = segments[i];
                 if (!IsValidSegment(segment))
                     return false;
@@ -196,11 +169,9 @@ internal static class StoragePathGuard
                 if (!resolvedStep.StartsWith(basePrefix, comparison))
                     return false;
 
-                if (stillExistingOnDisk)
-                {
+                if (stillExistingOnDisk) {
                     bool isFinal = i == segments.Length - 1;
-                    if (!isFinal || checkFinalSegmentSymlink)
-                    {
+                    if (!isFinal || checkFinalSegmentSymlink) {
                         if (IsReparsePointOrSymlink(resolvedStep))
                             return false;
                     }
@@ -216,15 +187,12 @@ internal static class StoragePathGuard
 
             fullPath = finalResolved;
             return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
+        } catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) {
             return false;
         }
     }
 
-    public static string SanitizeForLog(string? raw)
-    {
+    public static string SanitizeForLog(string? raw) {
         if (raw is null)
             return "<null>";
 
@@ -232,16 +200,13 @@ internal static class StoragePathGuard
         int written = 0;
         bool truncated = false;
 
-        foreach (char c in raw)
-        {
-            if (written >= MaxLogInputLength)
-            {
+        foreach (char c in raw) {
+            if (written >= MaxLogInputLength) {
                 truncated = true;
                 break;
             }
 
-            switch (c)
-            {
+            switch (c) {
                 case '\r':
                     sb.Append("\\r");
                     break;

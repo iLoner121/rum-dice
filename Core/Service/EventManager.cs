@@ -1,8 +1,7 @@
-﻿using CSScripting;
+using CSScripting;
 using EleCho.GoCqHttpSdk.Action;
 using Microsoft.Extensions.DependencyInjection;
 using RumDice.Framework;
-using RumDice.Module;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -16,43 +15,33 @@ using System.Threading.Tasks;
 
 namespace RumDice.Core {
     public class EventManager : IEventManager {
-        readonly ICoreData _globalData;
+        readonly MatchCenter _matchCenter;
         readonly IServiceManager _serviceManager;
         readonly IServiceProvider _serviceProvider;
         readonly IRumLogger _logger;
-        readonly IMsgTool _msgTool=new MsgTool();
         readonly IClientCPanel _cpanel;
-
-        readonly int _minPriority;
-        readonly int _maxPriority;
-
-
 
         IMsgPipeline _messagePipeline;
 
-
-        public EventManager(ICoreData globalData,
+        public EventManager(MatchCenter matchCenter,
             IServiceManager serviceManager,
             IServiceProvider serviceProvider,
             IRumLogger logger,
             IClientCPanel cpanel) {
-            _globalData = globalData;
+            _matchCenter = matchCenter;
             _serviceManager = serviceManager;
-
-            _minPriority = globalData.MinPriority;
-            _maxPriority = globalData.MaxPriority;
             _serviceProvider = serviceProvider;
             _logger = logger;
             _cpanel = cpanel;
         }
 
         public async ValueTask HandleEvent(AllType type, Post post) {
-            if (!_globalData.ListenerTable.ContainsKey(type)) {
+            if (!_matchCenter.ListenerTable.ContainsKey(type)) {
                 _logger.Debug("EventManager", $"事件{type.ToString()}无对应监听");
                 return;
             }
             _logger.Info("EventManager", $"已接到{type.ToString()}类型事件，开始分发");
-            foreach(var mi in _globalData.ListenerTable[type]) {
+            foreach(var mi in _matchCenter.ListenerTable[type]) {
                 Invoke(mi.MethodInfo, post);
             }
             return;
@@ -138,22 +127,25 @@ namespace RumDice.Core {
         public bool MatchFunc(string msg,int scopeCheck,out MethodInfo method) {
             method = null;
 
-            for (int i = _minPriority; i <= _maxPriority; i++) {
+            int minPriority = _matchCenter.MinPriority;
+            int maxPriority = _matchCenter.MaxPriority;
+
+            for (int i = minPriority; i <= maxPriority; i++) {
                 // 提取对应优先级
-                var innerTempDic = _globalData.MatchTable
-                    .Where(z => _globalData.FuncTable[z.Value].Priority == i)
+                var innerTempDic = _matchCenter.MatchTable
+                    .Where(z => _matchCenter.FuncTable[z.Value].Priority == i)
                     .ToDictionary(z => z.Key, z => z.Value);
                 if (innerTempDic.Count == 0)
                     continue;
                 foreach (var temp in innerTempDic) {
                     // 该接口是否可以用于群聊
-                    if (_globalData.FuncTable[temp.Value].Scope == scopeCheck)
+                    if (_matchCenter.FuncTable[temp.Value].Scope == scopeCheck)
                         continue;
                     // 是否匹配
                     if (!MatchKeyWord(msg, temp.Key))
                         continue;
 
-                    method = _globalData.FuncTable[temp.Value].MethodInfo;
+                    method = _matchCenter.FuncTable[temp.Value].MethodInfo;
                     return true;
                 }
             }

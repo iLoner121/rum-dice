@@ -1,4 +1,5 @@
-﻿using RumDice.Module;
+using Microsoft.Extensions.DependencyInjection;
+using RumDice.Module;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -49,8 +50,9 @@ namespace RumDice.Framework {
         Dictionary<string,Type> _classTable;
 
         readonly IRumLogger _logger;
+        readonly IServiceProvider _serviceProvider;
 
-        public ServiceManager(IRumLogger logger) {
+        public ServiceManager(IRumLogger logger, IServiceProvider serviceProvider) {
             _singletonTable = new();
             _countedTable = new();
             _timedTable = new();
@@ -60,6 +62,7 @@ namespace RumDice.Framework {
             _interfaceTable = new();
             _classTable = new();
             _logger = logger;
+            _serviceProvider = serviceProvider;
         }
 
 
@@ -182,7 +185,7 @@ namespace RumDice.Framework {
                 return _singletonTable[type.Name];
             }
             try {
-                var instance = Activator.CreateInstance(type);
+                var instance = ActivatorUtilities.CreateInstance(_serviceProvider, type);
                 _singletonTable.Add(type.Name, instance);
                 return instance;
             }
@@ -198,7 +201,7 @@ namespace RumDice.Framework {
         /// <returns></returns>
         object GetTransient(Type type) {
             try {
-                var instance = Activator.CreateInstance(type);
+                var instance = ActivatorUtilities.CreateInstance(_serviceProvider, type);
                 return instance;
             }
             catch(Exception ex) {

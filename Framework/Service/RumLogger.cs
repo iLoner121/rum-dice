@@ -1,4 +1,3 @@
-﻿using RumDice.Core;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -10,8 +9,7 @@ using System.Threading.Tasks;
 namespace RumDice.Framework {
     public class RumLogger : IRumLogger {
 
-        string? _instanceRoot;
-        string? _path;
+        private readonly RuntimeEnv _env;
         LogLevel _logLevel;
         LogLevel _outputLevel;
         bool _showDetail;
@@ -20,10 +18,13 @@ namespace RumDice.Framework {
         ConsoleColor _consoleColor = Console.BackgroundColor;
         CultureInfo _cultureInfo = CultureInfo.CurrentCulture;
 
-        public static IRumLogger Instance { get; private set; }
-
-        public RumLogger() {
-            Instance = this;
+        public RumLogger(RuntimeEnv env) {
+            ArgumentNullException.ThrowIfNull(env);
+            _env = env;
+            _logLevel = env.Setting.LoggerConfig.Level;
+            _outputLevel = env.Setting.LoggerConfig.OutputLevel;
+            _showDetail = env.Setting.LoggerConfig.ShowDetail;
+            _outputDetail = env.Setting.LoggerConfig.OutputDetail;
         }
 
 
@@ -52,9 +53,7 @@ namespace RumDice.Framework {
         /// <param name="lineNumber"></param>
         /// <param name="filePath"></param>
         private void WriteLogToFile(Exception ex, string logs, LogLevel logLevel = LogLevel.Error, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0, [CallerFilePath] string filePath = "") {
-            if (_path is null || _instanceRoot is null)
-                return;
-            if (!StoragePathGuard.TryResolveContainedPath(_instanceRoot, ["Log"], checkFinalSegmentSymlink: true, out var logDir)) {
+            if (!StoragePathGuard.TryResolveContainedPath(_env.RootDir, ["Log"], checkFinalSegmentSymlink: true, out var logDir)) {
                 Console.Error.WriteLine("[RumLogger] 日志目录路径非法或包含符号链接，已跳过文件日志写入。");
                 return;
             }
@@ -252,21 +251,6 @@ namespace RumDice.Framework {
                     WriteLogToFile(null, logs, logLevel, memberName, lineNumber, filePath);
                 }
             }
-        }
-
-        public void Initialize(AppSetting appSetting, string RootDic) {
-            _instanceRoot = string.IsNullOrWhiteSpace(RootDic) ? null : Path.GetFullPath(RootDic);
-            if (_instanceRoot is not null &&
-                StoragePathGuard.TryResolveContainedPath(_instanceRoot, ["Log"], checkFinalSegmentSymlink: true, out string logPath)) {
-                _path = logPath;
-            } else {
-                _path = null;
-                Console.Error.WriteLine("[RumLogger] 日志目录路径非法或包含符号链接，已禁用文件日志写入。");
-            }
-            _logLevel = appSetting.LoggerConfig.Level;
-            _outputLevel = appSetting.LoggerConfig.OutputLevel;
-            _showDetail = appSetting.LoggerConfig.ShowDetail;
-            _outputDetail = appSetting.LoggerConfig.OutputDetail;
         }
     }
 }

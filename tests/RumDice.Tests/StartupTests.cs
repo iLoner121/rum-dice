@@ -7,13 +7,11 @@ using Xunit;
 
 namespace RumDice.Tests;
 
-public sealed class StartupTests
-{
+public sealed class StartupTests {
     private const string OfflineConfig = """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""";
 
     [Fact]
-    public async Task DefaultAndExplicitPathsUseTheSelectedFileAndReleaseIt()
-    {
+    public async Task DefaultAndExplicitPathsUseTheSelectedFileAndReleaseIt() {
         using var temp = new TemporaryDirectory();
         string application = Directory.CreateDirectory(Path.Combine(temp.Root, "程序 and output")).FullName;
         string instance = Directory.CreateDirectory(Path.Combine(temp.Root, "外部 instance")).FullName;
@@ -62,8 +60,7 @@ public sealed class StartupTests
     [InlineData("{\"FileConfig\":{\"ReturnWordTable\":\"../secret.json\"}}", "FileConfig.ReturnWordTable")]
     [InlineData("{\"FileConfig\":{\"ReturnWordBackup\":\"/etc/passwd\"}}", "FileConfig.ReturnWordBackup")]
     [InlineData("{\"FileConfig\":{\"DefaultRes\":\"\\\\System\\\\Text\\\\DefaultRes.json\"}}", "FileConfig.DefaultRes")]
-    public async Task InvalidConfigurationFailsWithSafeDiagnostics(string json, string location)
-    {
+    public async Task InvalidConfigurationFailsWithSafeDiagnostics(string json, string location) {
         using var temp = new TemporaryDirectory();
         var path = Path.Combine(temp.Root, "AppSetting.json");
         File.WriteAllText(path, json);
@@ -77,8 +74,7 @@ public sealed class StartupTests
     }
 
     [Fact]
-    public async Task OnlyRunUsesTheHostAndRequiresEnabledPlatformCredentials()
-    {
+    public async Task OnlyRunUsesTheHostAndRequiresEnabledPlatformCredentials() {
         using var temp = new TemporaryDirectory();
         string path = Path.Combine(temp.Root, "AppSetting.json");
         File.WriteAllText(path, """{"ServerConfig":{"QQbot":false,"KOOKbot":true,"KookToken":"xxx"}}""");
@@ -103,14 +99,8 @@ public sealed class StartupTests
     [InlineData("empty", false, true)]
     [InlineData("partial", true, true)]
     public async Task NormalHostReachesOnlyEnabledPlatformConnectorsWithoutCreatingMissingResources(
-        string resources, bool qqEnabled, bool kookEnabled)
-    {
+        string resources, bool qqEnabled, bool kookEnabled) {
         using var temp = new TemporaryDirectory();
-        using var statics = new StaticScope();
-        statics.Capture<CoreData>();
-        statics.Capture<DataCenter>();
-        statics.Capture<RumLogger>();
-        var previousClient = ClientCPanel.Instance;
 
         string instance = Directory.CreateDirectory(Path.Combine(temp.Root, "instance")).FullName;
         string root = Path.Combine(instance, "File");
@@ -118,8 +108,7 @@ public sealed class StartupTests
             Directory.CreateDirectory(root);
         byte[]? originalDeckBytes = null;
         byte[]? originalCharacterBytes = null;
-        if (resources == "partial")
-        {
+        if (resources == "partial") {
             string deck = Directory.CreateDirectory(Path.Combine(root, "Deck")).FullName;
             string deckPath = Path.Combine(deck, "AllDeck.json");
             File.WriteAllText(deckPath,
@@ -133,10 +122,8 @@ public sealed class StartupTests
         }
 
         string config = Path.Combine(instance, "AppSetting.json");
-        File.WriteAllText(config, System.Text.Json.JsonSerializer.Serialize(new
-        {
-            ServerConfig = new
-            {
+        File.WriteAllText(config, System.Text.Json.JsonSerializer.Serialize(new {
+            ServerConfig = new {
                 QQbot = qqEnabled,
                 Location = "::1",
                 Port = 8080,
@@ -146,8 +133,7 @@ public sealed class StartupTests
         }));
         var calls = new List<string>();
         // The real connectors resolve the pipeline before contacting their platforms.
-        IServiceProvider BeforeConnection(string platform) => InterfaceStub.Create<IServiceProvider>((method, args) =>
-        {
+        IServiceProvider BeforeConnection(string platform) => InterfaceStub.Create<IServiceProvider>((method, args) => {
             Assert.Equal(nameof(IServiceProvider.GetService), method.Name);
             Assert.Equal(typeof(IMsgPipeline), Assert.Single(args!));
             calls.Add(platform);
@@ -156,27 +142,22 @@ public sealed class StartupTests
 
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
         ThreadPool.GetMaxThreads(out int maxWorkers, out int maxIo);
-        try
-        {
+        try {
             using var error = new StringWriter();
-            var runResult = await Startup.ExecuteAsync(["run", "--config", config], temp.Root, TextWriter.Null, error, async settings =>
-            {
+            var runResult = await Startup.ExecuteAsync(["run", "--config", config], temp.Root, TextWriter.Null, error, async settings => {
                 // A second read during Host construction would fail.
                 File.Move(config, config + ".used");
-                using var host = Startup.BuildHost(settings, temp.Root, services =>
-                {
+                using var host = Startup.BuildHost(settings, temp.Root, services => {
                     services.AddSingleton(provider => new QQClientConnector(
                         BeforeConnection("QQ"), provider.GetRequiredService<IRumLogger>()));
                     services.AddSingleton(provider => new KookClientConnector(
                         BeforeConnection("KOOK"), provider.GetRequiredService<IRumLogger>()));
-                    services.AddSingleton(InterfaceStub.Create<IMsgPipeline>((method, args) =>
-                    {
+                    services.AddSingleton(InterfaceStub.Create<IMsgPipeline>((method, args) => {
                         Assert.Equal(nameof(IMsgPipeline.Initialize), method.Name);
                         Assert.Equal(0, args![0]);
                         return ValueTask.CompletedTask;
                     }));
-                    services.AddSingleton(InterfaceStub.Create<IRumTimer>((method, _) =>
-                    {
+                    services.AddSingleton(InterfaceStub.Create<IRumTimer>((method, _) => {
                         Assert.Equal(nameof(IRumTimer.StartTimer), method.Name);
                         return ValueTask.CompletedTask;
                     }));
@@ -186,10 +167,7 @@ public sealed class StartupTests
             Assert.Equal(1, runResult);
             Assert.Contains("Host startup failed", error.ToString());
             Assert.DoesNotContain("test-only connection marker", error.ToString());
-        }
-        finally
-        {
-            ClientCPanel.Instance = previousClient;
+        } finally {
             ThreadPool.SetMaxThreads(maxWorkers, maxIo);
             ThreadPool.SetMinThreads(minWorkers, minIo);
         }
@@ -205,15 +183,13 @@ public sealed class StartupTests
 
         var files = Directory.GetFiles(temp.Root, "*.json", SearchOption.AllDirectories);
         Assert.Equal(resources == "partial" ? 2 : 0, files.Length);
-        if (resources == "partial")
-        {
+        if (resources == "partial") {
             Assert.Equal(originalDeckBytes, File.ReadAllBytes(Path.Combine(root, "Deck", "AllDeck.json")));
             Assert.Equal(originalCharacterBytes, File.ReadAllBytes(Path.Combine(root, "Character", "CharacterList.json")));
         }
     }
 
-    private static async Task<(int Code, string Output, string Error)> Execute(string root, params string[] args)
-    {
+    private static async Task<(int Code, string Output, string Error)> Execute(string root, params string[] args) {
         using var output = new StringWriter();
         using var error = new StringWriter();
         var code = await Startup.ExecuteAsync(args, root, output, error, _ =>

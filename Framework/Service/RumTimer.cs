@@ -1,4 +1,3 @@
-﻿using RumDice.Core;
 using RumDice.Module;
 using System;
 using System.Collections.Concurrent;
@@ -13,7 +12,6 @@ namespace RumDice.Framework {
         static System.Threading.Timer _timer;
         readonly IServiceManager _serviceManager;
         readonly IRumLogger _logger;
-        readonly IEventManager _eventManager;
 
         List<SetTimerAttribute> Timers = new();
 
@@ -69,10 +67,9 @@ namespace RumDice.Framework {
             action(null);
         }
 
-        public RumTimer(IServiceManager serviceManager, IRumLogger logger, IEventManager eventManager) {
+        public RumTimer(IServiceManager serviceManager, IRumLogger logger) {
             _serviceManager = serviceManager;
             _logger = logger;
-            _eventManager = eventManager;
         }
 
         public void SetTimer(SetTimerAttribute setTimerAttribute) {

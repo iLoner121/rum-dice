@@ -1,0 +1,155 @@
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.DependencyInjection;
+using RumDice.Core;
+using RumDice.Core.Startup;
+using RumDice.Framework;
+using RumDice.Module;
+using Xunit;
+
+namespace RumDice.Tests;
+
+public sealed class ArchitectureGuardTests {
+    private static string FindCodeRoot() {
+        string? dir = AppContext.BaseDirectory;
+        while (dir is not null) {
+            if (File.Exists(Path.Combine(dir, "RumDice.csproj")))
+                return dir;
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        throw new InvalidOperationException("Unable to locate code/ root containing RumDice.csproj.");
+    }
+
+    private static IEnumerable<(string RelativePath, string Content)> EnumerateProductionSourceFiles(string codeRoot, string layerFolder) {
+        string layerRoot = Path.Combine(codeRoot, layerFolder);
+        foreach (string file in Directory.GetFiles(layerRoot, "*.cs", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal)) {
+            string relative = Path.GetRelativePath(codeRoot, file).Replace('\\', '/');
+            yield return (relative, File.ReadAllText(file));
+        }
+    }
+
+    [Fact]
+    public void FourLayerNamespaceDependenciesObeyStrictUnidirectionalBoundaryAndExplicitAllowList() {
+        string codeRoot = FindCodeRoot();
+        var usingCore = new Regex(@"^\s*using\s+RumDice\.Core\b", RegexOptions.Multiline);
+        var usingModule = new Regex(@"^\s*using\s+RumDice\.Module\b", RegexOptions.Multiline);
+
+        // Framework -> Core: ONLY ClientCPanel.cs is allowed (transitional, slated for deletion in T33).
+        var frameworkUsingCore = EnumerateProductionSourceFiles(codeRoot, "Framework")
+            .Where(f => usingCore.IsMatch(f.Content))
+            .Select(f => f.RelativePath)
+            .ToList();
+        Assert.Equal(["Framework/Service/ClientCPanel.cs"], frameworkUsingCore);
+
+        // Framework -> Module: ONLY ServiceManager.cs & RumTimer.cs (transitional, slated for T13).
+        var frameworkUsingModule = EnumerateProductionSourceFiles(codeRoot, "Framework")
+            .Where(f => usingModule.IsMatch(f.Content))
+            .Select(f => f.RelativePath)
+            .ToList();
+        Assert.Equal(
+            ["Framework/Service/RumTimer.cs", "Framework/Service/ServiceManager.cs"],
+            frameworkUsingModule);
+
+        // Core (excluding Startup) -> Module: ONLY MatchCenter.cs (transitional typeof(IExample), slated for T13).
+        var coreUsingModule = EnumerateProductionSourceFiles(codeRoot, "Core")
+            .Where(f => !f.RelativePath.StartsWith("Core/Startup/", StringComparison.Ordinal))
+            .Where(f => usingModule.IsMatch(f.Content))
+            .Select(f => f.RelativePath)
+            .ToList();
+        Assert.Equal(["Core/Service/MatchCenter.cs"], coreUsingModule);
+
+        // Module -> Core: ZERO allowed.
+        var moduleUsingCore = EnumerateProductionSourceFiles(codeRoot, "Module")
+            .Where(f => usingCore.IsMatch(f.Content))
+            .Select(f => f.RelativePath)
+            .ToList();
+        Assert.Empty(moduleUsingCore);
+    }
+
+    [Fact]
+    public void ProductionAssemblyHasNoStaticSingletonInstancePropertiesOrFieldsAndNoDirectNewMsgTool() {
+        var assembly = typeof(RuntimeEnv).Assembly;
+        var staticInstances = new List<string>();
+        foreach (var type in assembly.GetTypes()) {
+            if (type.Namespace is null || !type.Namespace.StartsWith("RumDice.", StringComparison.Ordinal))
+                continue;
+
+            var prop = type.GetProperty("Instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (prop is not null)
+                staticInstances.Add($"{type.FullName}.{prop.Name} (property)");
+
+            var field = type.GetField("Instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field is not null)
+                staticInstances.Add($"{type.FullName}.{field.Name} (field)");
+        }
+        Assert.Empty(staticInstances);
+
+        string codeRoot = FindCodeRoot();
+        var directNewMsgTool = new[] { "Framework", "Core", "Module" }
+            .SelectMany(layer => EnumerateProductionSourceFiles(codeRoot, layer))
+            .Where(f => Regex.IsMatch(f.Content, @"\bnew\s+MsgTool\s*\("))
+            .Select(f => f.RelativePath)
+            .ToList();
+        Assert.Empty(directNewMsgTool);
+
+        // IMsgTool must not be tagged with [MyClass] as a user business module.
+        Assert.Null(typeof(IMsgTool).GetCustomAttribute<MyClassAttribute>());
+    }
+
+    [Fact]
+    public async Task HostDiContainerResolvesRuntimeEnvCoreServicesAndBuiltInModulesViaConstructorInjection() {
+        using var temp = new TemporaryDirectory();
+        string configPath = Path.Combine(temp.Root, "AppSetting.json");
+        File.WriteAllText(configPath, """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""");
+
+        var launchConfig = LaunchConfiguration.Load(configPath, run: false);
+        using var host = Startup.BuildHost(launchConfig, temp.Root);
+
+        var env = host.Services.GetRequiredService<RuntimeEnv>();
+        Assert.Same(launchConfig.Env, env);
+        Assert.Null(host.Services.GetService<AppSetting>());
+        Assert.Equal(Path.GetFullPath(temp.Root), env.RootDir);
+        Assert.Equal(Path.Combine(env.RootDir, "File"), env.DataDir);
+        Assert.Equal(Path.Combine(env.RootDir, "Log"), env.LogDir);
+        Assert.Equal(configPath, env.ConfigPath);
+
+        Assert.NotNull(host.Services.GetRequiredService<IRumLogger>());
+        Assert.NotNull(host.Services.GetRequiredService<DataCenter>());
+        Assert.NotNull(host.Services.GetRequiredService<ReturnWordStore>());
+        Assert.NotNull(host.Services.GetRequiredService<IMsgTool>());
+        Assert.NotNull(host.Services.GetRequiredService<MatchCenter>());
+        Assert.NotNull(host.Services.GetRequiredService<IEventManager>());
+        Assert.NotNull(host.Services.GetRequiredService<IMsgPipeline>());
+        Assert.NotNull(host.Services.GetRequiredService<IRumTimer>());
+        Assert.NotNull(host.Services.GetRequiredService<IClientCPanel>());
+
+        var serviceManager = host.Services.GetRequiredService<IServiceManager>();
+        await serviceManager.Initialize();
+
+        Assert.IsType<DeckManager>(serviceManager.GetService(typeof(IDeckManager)));
+        Assert.IsType<CharacterManager>(serviceManager.GetService(typeof(ICharacterManager)));
+        Assert.IsType<Example>(serviceManager.GetService(typeof(IExample)));
+    }
+
+    [Fact]
+    public void MsgHelperHandlesStatelessPrefixStrippingAndPacketCreation() {
+        var groupPost = new GroupMsg { MsgType = MsgType.Group, BotType = BotType.KOOKbot, GroupID = 1001, Msg = ".draw  牌堆A" };
+        Assert.Equal(MsgType.Group, MsgHelper.GetMsgType(groupPost));
+        Assert.Equal(".draw  牌堆A", MsgHelper.GetTextMsg(groupPost));
+        Assert.Equal("牌堆A", MsgHelper.GetMsgWithoutPrefix(groupPost, "draw"));
+
+        var send = MsgHelper.MakeSend("hello", groupPost, KookMsgType.Text);
+        var kookSend = Assert.IsType<KookSend>(send);
+        Assert.Equal(KookMsgType.Text, kookSend.KookMsgType);
+        Assert.Equal("hello", kookSend.Msg);
+        Assert.Equal(1001L, kookSend.GroupID);
+        Assert.Equal(BotType.KOOKbot, kookSend.BotType);
+
+        var split = MsgHelper.MakeSend(["p1", "p2"], send);
+        Assert.Equal(2, split.Count);
+        Assert.Equal("p1", split[0].Msg);
+        Assert.Equal("p2", split[1].Msg);
+        Assert.All(split, item => Assert.Equal(BotType.KOOKbot, item.BotType));
+    }
+}

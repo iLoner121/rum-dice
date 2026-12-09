@@ -4,18 +4,15 @@ using RumDice.Framework;
 
 namespace RumDice.Core.Startup;
 
-internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Settings)
-{
-    public string RootDirectory => Path.GetDirectoryName(ConfigPath)!;
+internal sealed record LaunchConfiguration(string ConfigPath, RuntimeEnv Env) {
+    public AppSetting Settings => Env.Setting;
+    public string RootDirectory => Env.RootDir;
 
-    public static LaunchConfiguration Load(string path, bool run)
-    {
+    public static LaunchConfiguration Load(string path, bool run) {
         JObject json;
         using (var reader = new StreamReader(path))
-        using (var parser = new JsonTextReader(reader) { DateParseHandling = DateParseHandling.None })
-        {
-            json = JObject.Load(parser, new JsonLoadSettings
-            {
+        using (var parser = new JsonTextReader(reader) { DateParseHandling = DateParseHandling.None }) {
+            json = JObject.Load(parser, new JsonLoadSettings {
                 DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
             });
             if (parser.Read())
@@ -42,8 +39,15 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
         var settings = json.ToObject<AppSetting>()!;
         ValidateRange(settings.UserConfig);
         string instanceRoot = Path.GetDirectoryName(path)!;
-        ValidateRepositoryRoot(instanceRoot, settings.FileConfig.RepositoryRoot);
-        ValidateFixedLogDirectory(instanceRoot);
+        if (!RuntimeEnv.TryCreate(instanceRoot, settings, out var env, out var envError, path) || env is null) {
+            throw envError switch {
+                RuntimeEnvError.InvalidRepositoryRoot => new InvalidDataException(
+                    "FileConfig.RepositoryRoot must be a non-empty relative directory path using '/' within the instance directory and cannot traverse symbolic links."),
+                RuntimeEnvError.InvalidLogDir => new InvalidDataException(
+                    "Log directory within the instance directory cannot be a symbolic link."),
+                _ => new InvalidDataException("Instance directory is invalid.")
+            };
+        }
         ValidateDataFilePath("FileConfig.ReturnWordTable", settings.FileConfig.ReturnWordTable);
         ValidateDataFilePath("FileConfig.ReturnWordBackup", settings.FileConfig.ReturnWordBackup);
         ValidateDataFilePath("FileConfig.DefaultRes", settings.FileConfig.DefaultRes);
@@ -56,8 +60,7 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
         if (run && !platforms.QQbot && !platforms.KOOKbot)
             throw new InvalidDataException("Enable a platform in ServerConfig or use check mode.");
 
-        if (run ? platforms.QQbot : server?.GetValue("QQbot", StringComparison.OrdinalIgnoreCase)?.Value<bool>() == true)
-        {
+        if (run ? platforms.QQbot : server?.GetValue("QQbot", StringComparison.OrdinalIgnoreCase)?.Value<bool>() == true) {
             if (Uri.CheckHostName(platforms.Location) == UriHostNameType.Unknown)
                 throw new InvalidDataException("ServerConfig.Location must be a hostname or IP address.");
             if (platforms.Port == 0)
@@ -70,11 +73,10 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
                  .Contains(platforms.KookToken.Trim(), StringComparer.OrdinalIgnoreCase)))
             throw new InvalidDataException("ServerConfig.KookToken must contain a real KOOK bot credential.");
 
-        return new LaunchConfiguration(path, settings);
+        return new LaunchConfiguration(path, env);
     }
 
-    private static JObject? ReadSection(JObject json, string name)
-    {
+    private static JObject? ReadSection(JObject json, string name) {
         var value = json.GetValue(name, StringComparison.OrdinalIgnoreCase);
         if (value is null)
             return null;
@@ -85,17 +87,14 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
         return section;
     }
 
-    private static void RejectAmbiguousFields(JObject section, string sectionName)
-    {
+    private static void RejectAmbiguousFields(JObject section, string sectionName) {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (section.Properties().Any(property => !names.Add(property.Name)))
             throw new InvalidDataException($"{sectionName} has duplicate fields with different casing.");
     }
 
-    private static void ValidateTypes(JObject? section, string sectionName, JTokenType type, params string[] fields)
-    {
-        foreach (var field in fields)
-        {
+    private static void ValidateTypes(JObject? section, string sectionName, JTokenType type, params string[] fields) {
+        foreach (var field in fields) {
             var value = section?.GetValue(field, StringComparison.OrdinalIgnoreCase);
             if (value is not null && value.Type != type)
                 throw new InvalidDataException($"{sectionName}.{field} must be {type}.");
@@ -106,8 +105,7 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
         }
     }
 
-    private static void ValidateLogLevel(JObject? section, string field)
-    {
+    private static void ValidateLogLevel(JObject? section, string field) {
         var value = section?.GetValue(field, StringComparison.OrdinalIgnoreCase);
         if (value is not null &&
             (value.Type is not (JTokenType.Integer or JTokenType.String) ||
@@ -115,8 +113,7 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
             throw new InvalidDataException($"LoggerConfig.{field} must specify a supported log level.");
     }
 
-    private static void ValidateRange(UserConfig user)
-    {
+    private static void ValidateRange(UserConfig user) {
         if (user.MaxThreadCount < 1 || user.MaxThreadCount > int.MaxValue - 10)
             throw new InvalidDataException("UserConfig.MaxThreadCount is outside the supported range.");
         if (user.RecvWakeDuration <= 0)
@@ -127,32 +124,8 @@ internal sealed record LaunchConfiguration(string ConfigPath, AppSetting Setting
             throw new InvalidDataException("UserConfig.MinDuration and MaxDuration must be nonnegative and ordered, with MaxDuration below Int32.MaxValue.");
     }
 
-    private static void ValidateRepositoryRoot(string instanceRoot, string value)
-    {
-        if (!StoragePathGuard.TryNormalizeRelativeDirectory(
-                value, allowEmpty: false, allowTrailingSlash: false, out string[] segments, out _) ||
-            !StoragePathGuard.TryResolveContainedPath(
-                instanceRoot, segments, checkFinalSegmentSymlink: true, out _))
-        {
-            throw new InvalidDataException(
-                "FileConfig.RepositoryRoot must be a non-empty relative directory path using '/' within the instance directory and cannot traverse symbolic links.");
-        }
-    }
-
-    private static void ValidateFixedLogDirectory(string instanceRoot)
-    {
-        if (!StoragePathGuard.TryResolveContainedPath(
-                instanceRoot, ["Log"], checkFinalSegmentSymlink: true, out _))
-        {
-            throw new InvalidDataException(
-                "Log directory within the instance directory cannot be a symbolic link.");
-        }
-    }
-
-    private static void ValidateDataFilePath(string field, string value)
-    {
-        if (!StoragePathGuard.TryNormalizeRelativeFilePath(value, out _, out _))
-        {
+    private static void ValidateDataFilePath(string field, string value) {
+        if (!StoragePathGuard.TryNormalizeRelativeFilePath(value, out _, out _)) {
             throw new InvalidDataException(
                 $"{field} must be a relative JSON file path using '/' within FileConfig.RepositoryRoot.");
         }

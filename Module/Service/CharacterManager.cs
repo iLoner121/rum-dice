@@ -1,5 +1,4 @@
 using CSScriptLib;
-using RumDice.Core;
 using RumDice.Framework;
 using System;
 using System.Collections.Generic;
@@ -10,88 +9,98 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace RumDice.Module{
-    public class CharacterManager: ICharacterManager{
+namespace RumDice.Module {
+    public class CharacterManager : ICharacterManager {
 
         private string moduleName = "CharacterManager";
         private Character? character;
         private CharacterList? characterList;
         private string local = "RumDice.Module.ICharacterManager.{0}";
 
-        public string ShowCharacterList(Post post){
-            if (!DataCenter.Instance!.TryReadFile<CharacterList>("Character/CharacterList.json", out var c) || c is null)
+        private readonly DataCenter _dataCenter;
+        private readonly IRumLogger _logger;
+        private readonly IMsgTool _msgTool;
+        private readonly RuntimeEnv _env;
+        private readonly ReturnWordStore _returnWordStore;
+
+        public CharacterManager(
+            DataCenter dataCenter,
+            IRumLogger logger,
+            IMsgTool msgTool,
+            RuntimeEnv env,
+            ReturnWordStore returnWordStore) {
+            _dataCenter = dataCenter;
+            _logger = logger;
+            _msgTool = msgTool;
+            _env = env;
+            _returnWordStore = returnWordStore;
+        }
+
+        public string ShowCharacterList(Post post) {
+            if (!_dataCenter.TryReadFile<CharacterList>("Character/CharacterList.json", out var c) || c is null)
                 return "角色列表出错了！";
             string res = "";
             int cnt = 0;
-            foreach (string name in c.table.Keys){
+            foreach (string name in c.table.Keys) {
                 if (cnt != 0)
                     res += "\n";
                 cnt += 1;
                 res += cnt.ToString() + " " + name;
             }
-            return new MsgTool().GenerateMsg(string.Format(local, "ShowCharacterList"), new List<string>{res});
+            return _msgTool.GenerateMsg(string.Format(local, "ShowCharacterList"), new List<string> { res });
         }
 
-        public string CharacterChange(Post post){
-            IMsgTool mt = new MsgTool();
-            DataCenter? dataCenter = DataCenter.Instance;
-            IRumLogger rumLogger = RumLogger.Instance;
-            var coreData = CoreData.Instance;
+        public string CharacterChange(Post post) {
             ReturnWordTable newRes = new ReturnWordTable();
             const string characterListPath = "Character/CharacterList.json";
 
             string name = "";
-            foreach (char i in mt.GetTextMsg(post)){
+            foreach (char i in _msgTool.GetTextMsg(post)) {
                 if (i == '.')
                     break;
                 name += i;
             }
-            if (dataCenter is not null && dataCenter.TryReadFile<CharacterList>(characterListPath, out var loadedList) && loadedList is not null) {
+            if (_dataCenter.TryReadFile<CharacterList>(characterListPath, out var loadedList) && loadedList is not null) {
                 characterList = loadedList;
-            }
-            else {
-                rumLogger.Debug(this.moduleName, "角色表异常");
+            } else {
+                _logger.Debug(this.moduleName, "角色表异常");
                 return "切换失败";
             }
-            if (characterList.table.ContainsKey(name)){
+            if (characterList.table.ContainsKey(name)) {
                 character = characterList.table[name];
-            }
-            else{
+            } else {
                 return "不存在此角色";
             }
-            foreach (var i in character.table){
+            foreach (var i in character.table) {
                 Dictionary<string, string> dic = new Dictionary<string, string>();
                 dic.Add("default", i.Value);
                 newRes.table.Add(i.Key, dic);
             }
-            coreData.ReLoadRes(newRes, moduleName);
+            _returnWordStore.ReLoadRes(newRes, moduleName);
             character = null;
             characterList = null;
-            return mt.GenerateMsg(string.Format(local, "CharacterChange"), new List<string>());
+            return _msgTool.GenerateMsg(string.Format(local, "CharacterChange"), new List<string>());
         }
 
-        public void Initialize(Post post){
+        public void Initialize(Post post) {
             const string characterListPath = "Character/CharacterList.json";
-            var coreData = CoreData.Instance;
-            var dataCenter = DataCenter.Instance;
             string? KtoV = "";
 
-            if (dataCenter is null || !dataCenter.TryReadFile<CharacterList>(characterListPath, out var aggregate) || aggregate is null)
+            if (!_dataCenter.TryReadFile<CharacterList>(characterListPath, out var aggregate) || aggregate is null)
                 return;
             characterList = aggregate;
-            var otherCharacter = dataCenter.ReadFilesByType<Character>();
-            foreach (var item in otherCharacter){
+            var otherCharacter = _dataCenter.ReadFilesByType<Character>();
+            foreach (var item in otherCharacter) {
                 character = item;
-                if (!characterList.table.ContainsKey(character.name)){
+                if (!characterList.table.ContainsKey(character.name)) {
                     characterList.table.Add(character.name, new Character());
                     characterList.table[character.name].name = character.name;
                 }
                 // 后覆盖
-                foreach (var j in character.table){
-                    if (coreData.KeyWordTable.ContainsKey(j.Key)){
-                        KtoV = coreData.KeyWordTable[j.Key];
-                    }
-                    else{
+                foreach (var j in character.table) {
+                    if (_returnWordStore.TryResolveCommandKey(j.Key, out var resolvedKey)) {
+                        KtoV = resolvedKey;
+                    } else {
                         KtoV = j.Key;
                     }
                     characterList.table[character.name].table[KtoV] = j.Value;
@@ -100,16 +109,16 @@ namespace RumDice.Module{
 
             //todo: 自定义启动角色
             if (characterList.table.ContainsKey("德洛莉丝") &&
-                dataCenter.TryReadFile<ReturnWordTable>(coreData.Setting.FileConfig.ReturnWordTable, out var replies) &&
+                _dataCenter.TryReadFile<ReturnWordTable>(_env.Setting.FileConfig.ReturnWordTable, out var replies) &&
                 replies is not null) {
                 character = characterList.table["德洛莉丝"];
                 ReturnWordTable iniRes = new ReturnWordTable();
-                foreach (var i in character.table){
+                foreach (var i in character.table) {
                     Dictionary<string, string> dic = new Dictionary<string, string>();
                     dic.Add("default", i.Value);
                     iniRes.table.Add(i.Key, dic);
                 }
-                coreData.ReLoadRes(iniRes, moduleName);
+                _returnWordStore.ReLoadRes(iniRes, moduleName);
             }
 
             character = null;
