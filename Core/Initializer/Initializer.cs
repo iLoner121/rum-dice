@@ -7,10 +7,10 @@ public class Initializer(
     RuntimeEnv env,
     IEnumerable<ScanStats> scanStatsTable,
     ReturnWordStore returnWordStore,
-    QQClientConnector qqConnector,
-    KookClientConnector kookConnector,
+    IEnumerable<IPlatformClient> platformClients,
     DataCenter dataCenter,
-    IMsgPipeline messagePipeline,
+    MessageReceiver messageReceiver,
+    MessageSender messageSender,
     IRumLogger logger,
     EventManager eventManager,
     IRumTimer rumTimer) : IHostedService {
@@ -26,7 +26,7 @@ public class Initializer(
             logger.Warn("Initializer", $"启动扫描发现 {scanIssues.Count} 个异常 JSON 文件，已跳过并在日志中记录详情");
         await returnWordStore.LoadAsync(Array.Empty<string>());
 
-        await messagePipeline.Initialize(0);
+        messageReceiver.Start();
         ThreadPool.SetMinThreads(5, 5);
         int maxThreads = settings.UserConfig.MaxThreadCount + 10;
         ThreadPool.SetMaxThreads(maxThreads, maxThreads);
@@ -37,21 +37,21 @@ public class Initializer(
         logger.Info("Initializer", "初始化已完成，3秒后开始启动服务");
         await Task.Delay(TimeSpan.FromSeconds(3), token);
 
-        var server = settings.ServerConfig;
         var tasks = new List<Task>();
-        if (server.QQbot) {
-            logger.Info("Initializer", "开始启动QQ客户端服务");
-            var endpoint = new UriBuilder("ws", server.Location, server.Port).Uri;
-            tasks.Add(qqConnector.StartServerAsync(endpoint.AbsoluteUri).AsTask());
-        }
-        if (server.KOOKbot) {
-            logger.Info("Initializer", "开始启动Kook客户端服务");
-            tasks.Add(kookConnector.RunServerAsync(server.KookToken).AsTask());
+        foreach (var client in platformClients) {
+            if (!client.IsEnabled)
+                continue;
+            logger.Info("Initializer", $"开始启动 {client.Platform} 客户端服务");
+            tasks.Add(client.StartAsync(messageReceiver.Enqueue, token).AsTask());
         }
         await Task.WhenAll(tasks);
+        // 启动事件可以入队，等平台启动后再发送。
+        messageSender.Start();
     }
 
     public Task StopAsync(CancellationToken token) {
+        messageReceiver.Stop();
+        messageSender.Stop();
         logger.Info("Initializer", "服务已关闭");
         return Task.CompletedTask;
     }

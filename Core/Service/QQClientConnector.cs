@@ -1,196 +1,99 @@
-﻿using CSScripting;
 using EleCho.GoCqHttpSdk;
 using EleCho.GoCqHttpSdk.Action;
-using Microsoft.Extensions.DependencyInjection;
+using EleCho.GoCqHttpSdk.Message;
 using RumDice.Framework;
-using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace RumDice.Core {
-    public class QQClientConnector : IBaseClient,IOnebotClient {
-        CqWsSession _session { get; set; } 
-        readonly IServiceProvider _serviceProvider;
-        readonly IRumLogger _logger;
+    public sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : IPlatformClient {
+        private CqWsSession? _session;
 
-        public QQClientConnector(IServiceProvider serviceProvider,IRumLogger rumLogger) { 
-            _serviceProvider = serviceProvider;
-            _logger = rumLogger;
+        public BotType Platform => BotType.QQbot;
+        public bool IsEnabled => env.Setting.ServerConfig.QQbot;
+
+        public ValueTask SendAsync(Send send, CancellationToken cancellationToken = default) {
+            cancellationToken.ThrowIfCancellationRequested();
+            var session = _session ?? throw new InvalidOperationException("QQ 客户端尚未启动");
+            if (send is OneBotSend { Action: not OneBotAction.None } operation) {
+                HandleOneBotOperation(session, operation);
+                logger.Info("QQClientConnector", $"已向 OneBot 平台发送控制命令：{operation.Action}");
+                return ValueTask.CompletedTask;
+            }
+
+            switch (MsgHelper.GetSendTarget(send)) {
+                case MsgType.Group:
+                    session.SendGroupMessage(send.GroupID, new CqMessage(send.Msg));
+                    break;
+                case MsgType.Private:
+                    session.SendPrivateMessage(send.UserID, new CqMessage(send.Msg));
+                    break;
+            }
+            return ValueTask.CompletedTask;
         }
 
-        public void SendPrivateMsg(Send send) {
-            _session.SendPrivateMessage(send.UserID, new EleCho.GoCqHttpSdk.Message.CqMessage(send.Msg));
-            return;
-        }
-        public void SendGroupMsg(Send send) {
-            _session.SendGroupMessage(send.GroupID, new EleCho.GoCqHttpSdk.Message.CqMessage(send.Msg));
-            return;
-        }
-
-        public void RecallMsg(Send send) {
-            if (send is not RecallMsgSend s)
-                return;
-            _session.RecallMessage(s.MessageID);
-            return;
-        }
-
-        public void KickGroupMember(Send send) {
-            if (send is not KickGroupMemberSend s)
-                return;
-            _session.KickGroupMember(s.GroupID, s.UserID, s.RejectRequest);
-            return;
-        }
-
-        public void BanGroupMember(Send send) {
-            if (send is not BanGroupMemberSend s)
-                return;
-            _session.BanGroupMember(s.GroupID, s.UserID, s.Duration);
-            return;
-        }
-
-        public void BanGroupAll(Send send) {
-            if (send is not BanGroupAllSend s)
-                return;
-            _session.BanGroupAllMembers(s.GroupID);
-            return;
-        }
-
-        public void CancelBanGroupMember(Send send) {
-            if(send is not CancelBanGroupMemberSend s)
-                return;
-            _session.CancelBanGroupMember(s.GroupID, s.UserID);
-            return;
-        }
-
-        public void CancelBanGroupAll(Send send) {
-            if (send is not CancelBanGroupAllSend s)
-                return;
-            _session.CancelBanGroupAllMembers(s.GroupID);
-        }
-
-        public void SetGroupAdmin(Send send) {
-            if(send is not SetGroupAdminSend s)
-                return;
-            _session.SetGroupAdministrator(s.GroupID, s.UserID, s.Enable);
-            return;
+        private static void HandleOneBotOperation(CqWsSession session, OneBotSend operation) {
+            switch (operation.Action, operation) {
+                case (OneBotAction.RecallMsg, RecallMsgSend s):
+                    session.RecallMessage(s.MessageID);
+                    break;
+                case (OneBotAction.KickGroupMember, KickGroupMemberSend s):
+                    session.KickGroupMember(s.GroupID, s.UserID, s.RejectRequest);
+                    break;
+                case (OneBotAction.BanGroupMember, BanGroupMemberSend s):
+                    session.BanGroupMember(s.GroupID, s.UserID, s.Duration);
+                    break;
+                case (OneBotAction.BanGroupAll, BanGroupAllSend s):
+                    session.BanGroupAllMembers(s.GroupID);
+                    break;
+                case (OneBotAction.CancelBanGroupMember, CancelBanGroupMemberSend s):
+                    session.CancelBanGroupMember(s.GroupID, s.UserID);
+                    break;
+                case (OneBotAction.CancelBanGroupAll, CancelBanGroupAllSend s):
+                    session.CancelBanGroupAllMembers(s.GroupID);
+                    break;
+                case (OneBotAction.SetGroupAdmin, SetGroupAdminSend s):
+                    session.SetGroupAdministrator(s.GroupID, s.UserID, s.Enable);
+                    break;
+                case (OneBotAction.SetGroupCard, SetGroupCardSend s):
+                    session.SetGroupNickname(s.GroupID, s.UserID, s.CardName);
+                    break;
+                case (OneBotAction.SetGroupName, SetGroupNameSend s):
+                    session.SetGroupName(s.GroupID, s.GroupName);
+                    break;
+                case (OneBotAction.LeaveGroup, LeaveGroupSend s):
+                    session.LeaveGroup(s.GroupID);
+                    break;
+                case (OneBotAction.SetGroupTitle, SetGroupTitleSend s):
+                    session.SetGroupSpecialTitle(s.GroupID, s.UserID, s.Title);
+                    break;
+                case (OneBotAction.AcceptFriend, AcceptFriendSend s):
+                    session.ApproveFriendRequest(s.Flag, s.Remark);
+                    break;
+                case (OneBotAction.AcceptGroup, AcceptGroupSend s):
+                    session.ApproveGroupRequest(s.Flag, s.RequestType);
+                    break;
+                case (OneBotAction.DeleteFriend, DeleteFriendSend s):
+                    session.DeleteFriend(s.UserID);
+                    break;
+                case (OneBotAction.DeleteNonFriend, DeleteNonFriendSend s):
+                    session.DeleteUnidirectionalFriend(s.UserID);
+                    break;
+                case (OneBotAction.UploadGroupFile, UploadGroupFileSend s):
+                    session.UploadGroupFile(s.GroupID, s.FilePath, s.FileName);
+                    break;
+                default:
+                    throw new ArgumentException($"无效的 OneBot 操作包：{operation.Action}", nameof(operation));
+            }
         }
 
-        public void SetGroupCard(Send send) {
-            if(send is not SetGroupCardSend s) 
-                return;
-            _session.SetGroupNickname(s.GroupID, s.UserID, s.CardName);
-            return;
-        }
-
-        public void SetGroupName(Send send) {
-            if (send is not SetGroupNameSend s)
-                return;
-            _session.SetGroupName(s.GroupID, s.GroupName);
-            return;
-        }
-
-        public void LeaveGroup(Send send) {
-            if (send is not LeaveGroupSend s)
-                return;
-            _session.LeaveGroup(s.GroupID);
-            return;
-        }
-
-        public void SetGroupTitle(Send send) {
-            if (send is not SetGroupTitleSend s)
-                return;
-            _session.SetGroupSpecialTitle(s.GroupID,s.UserID,s.Title);
-            return;
-        }
-
-        public void AcceptFriend(Send send) {
-            if (send is not AcceptFriendSend s)
-                return;
-            _session.ApproveFriendRequest(s.Flag,s.Remark);
-            return;
-        }
-
-        public void AcceptGroup(Send send) {
-            if (send is not AcceptGroupSend s)
-                return;
-            _session.ApproveGroupRequest(s.Flag, s.RequestType);
-            return;
-        }
-
-        public void DeleteFriend(Send send) {
-            if (send is not DeleteFriendSend s)
-                return;
-            _session.DeleteFriend(s.UserID);
-            return;
-        }
-
-        public void DeleteNonFriend(Send send) {
-            if (send is not DeleteNonFriendSend s)
-                return;
-            _session.DeleteUnidirectionalFriend(s.UserID);
-            return;
-        }
-
-        public void UploadGroupFile(Send send) {
-            if(send is not UploadGroupFileSend s)
-                return;
-            _session.UploadGroupFile(s.GroupID, s.FilePath, s.FileName);
-            return;
-        }
-
-        public List<CqGroup> GetGroupList() {
-            var gl = _session.GetGroupList();
-            List<CqGroup> res = new();
-            if (gl == null)
-                return res;
-            res = gl.Groups.ToList();
-            return res;
-        }
-
-        public List<CqGroupMember> GetMemberList(long groupID) {
-            var ml = _session.GetGroupMemberList(groupID);
-            List<CqGroupMember> res = new();
-            if(ml == null) return res;
-            res = ml.Members.ToList();
-            return res;
-        }
-
-        public List<CqFriend> GetFriendList() {
-            var fl = _session.GetFriendList();
-            List<CqFriend> res = new();
-            if(fl == null) return res;
-            res = fl.Friends.ToList();
-            return res;
-        }
-
-        public List<CqFriend> GetNonFriendList() {
-            var nfl = _session.GetUnidirectionalFriendList();
-            List<CqFriend> res = new();
-            if(nfl == null) return res;
-            res = nfl.Friends.ToList();
-            return res;
-        }
-
-        public void RunServer(string uri) {
-            RunServerAsync(uri).AsTask().Wait();
-        }
-
-        public async ValueTask RunServerAsync(string uri) {
-            await StartServerAsync(uri);
-            await _session.WaitForShutdownAsync();
-        }
-
-        internal async ValueTask StartServerAsync(string uri) {
-            _session = new CqWsSession(new CqWsSessionOptions() {
-                BaseUri = new Uri(uri),
+        public async ValueTask StartAsync(Action<Post, AllType> onReceived, CancellationToken cancellationToken = default) {
+            ArgumentNullException.ThrowIfNull(onReceived);
+            cancellationToken.ThrowIfCancellationRequested();
+            var server = env.Setting.ServerConfig;
+            _session = new CqWsSession(new CqWsSessionOptions {
+                BaseUri = new UriBuilder("ws", server.Location, server.Port).Uri
             });
 
-            var mp = _serviceProvider.GetRequiredService<IMsgPipeline>();
-            _session.UseGroupMessage((context, next) =>
-            {
+            _session.UseGroupMessage((context, next) => {
                 GroupMsg message = new();
                 #region 赋值
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -221,25 +124,23 @@ namespace RumDice.Core {
                     //message.AnonymousID = context.Anonymous.Id;
                     //message.AnonymousName = context.Anonymous.Name;
                     //message.Flag = context.Anonymous.Flag;
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
-                }
-                
+
 
                 #endregion
-                mp.RecvGroupMsg(message);
+                onReceived(message, AllType.GroupMsg);
                 next();
             });
 
-            _session.UsePrivateMessage((context,next) =>
-            {
+            _session.UsePrivateMessage((context, next) => {
                 PrivateMsg message = new PrivateMsg();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
                 TimeSpan toNow = context.Time.Subtract(dtStart);
                 long timeStamp = toNow.Ticks;
-                long time = long.Parse(timeStamp.ToString().Substring(0, timeStamp.ToString().Length - 4)); 
+                long time = long.Parse(timeStamp.ToString().Substring(0, timeStamp.ToString().Length - 4));
                 try {
                     message.BotType = BotType.QQbot;
                     message.Time = time;
@@ -257,17 +158,15 @@ namespace RumDice.Core {
                     message.Age = context.Sender.Age;
 
                     message.TempSource = (int)context.TempSource;
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
-                }
-                
-                mp.RecvPrivateMsg(message);
+
+                onReceived(message, AllType.PrivateMsg);
                 next();
             });
 
-            _session.UseFriendMessageRecalled((context, next) =>
-            {
+            _session.UseFriendMessageRecalled((context, next) => {
                 FriendRecallNotice notice = new FriendRecallNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -282,17 +181,15 @@ namespace RumDice.Core {
                     notice.NoticeType = NoticeType.FriendRecall;
                     notice.UserID = context.UserId;
                     notice.MessageID = context.MessageId;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvFriendRecallNotice(notice);
+                onReceived(notice, AllType.FriendRecall);
                 next();
             });
 
-            _session.UseGroupMessageRecalled((context, next) =>
-            {
+            _session.UseGroupMessageRecalled((context, next) => {
                 GroupRecallNotice notice = new GroupRecallNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -309,17 +206,15 @@ namespace RumDice.Core {
                     notice.UserID = context.UserId;
                     notice.OperatorID = context.OperatorId;
                     notice.MessageID = context.MessageId;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupRecallNotice(notice);
+                onReceived(notice, AllType.GroupRecall);
                 next();
             });
 
-            _session.UseGroupMemberIncreased((context, next) =>
-            {
+            _session.UseGroupMemberIncreased((context, next) => {
                 GroupIncreaseNotice notice = new GroupIncreaseNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -336,17 +231,15 @@ namespace RumDice.Core {
                     notice.GroupID=context.GroupId;
                     notice.OperatorID = context.OperatorId;
                     notice.SubType = context.ChangeType.ToString();
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupIncreaseNotice(notice);
+                onReceived(notice, AllType.GroupIncrease);
                 next();
             });
 
-            _session.UseGroupMemberDecreased((context, next) =>
-            {
+            _session.UseGroupMemberDecreased((context, next) => {
                 GroupDecreaseNotice notice = new GroupDecreaseNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -363,17 +256,15 @@ namespace RumDice.Core {
                     notice.GroupID = context.GroupId;
                     notice.OperatorID = context.OperatorId;
                     notice.SubType = context.ChangeType.ToString();
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupDecreaseNotice(notice);
+                onReceived(notice, AllType.GroupDecrease);
                 next();
             });
 
-            _session.UseGroupAdministratorChanged((context, next) =>
-            {
+            _session.UseGroupAdministratorChanged((context, next) => {
                 GroupAdminNotice notice = new GroupAdminNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -389,17 +280,15 @@ namespace RumDice.Core {
                     notice.UserID = context.UserId;
                     notice.GroupID= context.GroupId;
                     notice.SubType = context.ChangeType.ToString();
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupAdminNotice(notice);
+                onReceived(notice, AllType.GroupAdmin);
                 next();
             });
 
-            _session.UseGroupMemberBanChanged((context, next) =>
-            {
+            _session.UseGroupMemberBanChanged((context, next) => {
                 GroupBanNotice notice = new GroupBanNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -417,17 +306,15 @@ namespace RumDice.Core {
                     notice.OperatorID = context.OperatorId;
                     notice.SubType = context.ChangeType.ToString();
                     notice.Duration = context.Duration.Milliseconds;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupBanNotice(notice);
+                onReceived(notice, AllType.GroupBan);
                 next();
             });
 
-            _session.UseFriendAdded((context, next) =>
-            {
+            _session.UseFriendAdded((context, next) => {
                 FriendAddNotice notice = new FriendAddNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -441,17 +328,15 @@ namespace RumDice.Core {
                     notice.PostType = PostType.Notice;
                     notice.NoticeType = NoticeType.FriendAdd;
                     notice.UserID = context.UserId;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvFriendAddNotice(notice);
+                onReceived(notice, AllType.FriendAdd);
                 next();
             });
 
-            _session.UsePoked((context, next) =>
-            {
+            _session.UsePoked((context, next) => {
                 PokeNotice notice = new PokeNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -467,17 +352,15 @@ namespace RumDice.Core {
                     notice.UserID = context.UserId;
                     notice.GroupID = (long)context.GroupId;
                     notice.TargetID = context.TargetId;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupPokeNotice(notice);
+                onReceived(notice, AllType.GroupPoke);
                 next();
             });
 
-            _session.UseGroupMemberHonorChanged((context, next) =>
-            {
+            _session.UseGroupMemberHonorChanged((context, next) => {
                 HonorNotice notice = new HonorNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -493,17 +376,15 @@ namespace RumDice.Core {
                     notice.UserID = context.UserId;
                     notice.GroupID = context.GroupId;
                     notice.HonorType = context.HonorType.ToString();
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvHonorNotice(notice);
+                onReceived(notice, AllType.Honor);
                 next();
             });
 
-            _session.UseGroupMemberTitleChangeNoticed((context, next) =>
-            {
+            _session.UseGroupMemberTitleChangeNoticed((context, next) => {
                 GroupTitleNotice notice = new GroupTitleNotice();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -519,17 +400,15 @@ namespace RumDice.Core {
                     notice.UserID = context.UserId;
                     notice.GroupID = context.GroupId;
                     notice.Title = context.NewTitle;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvTitleNotice(notice);
+                onReceived(notice, AllType.Title);
                 next();
             });
 
-            _session.UseFriendRequest((context, next) =>
-            {
+            _session.UseFriendRequest((context, next) => {
                 FriendRequest request = new FriendRequest();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -545,17 +424,15 @@ namespace RumDice.Core {
                     request.UserID = context.UserId;
                     request.Commnet = context.Comment;
                     request.Flag = context.Flag;
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvFriendRequest(request);
+                onReceived(request, AllType.FriendRequest);
                 next();
             });
 
-            _session.UseGroupRequest((context, next) =>
-            {
+            _session.UseGroupRequest((context, next) => {
                 GroupRequest request = new GroupRequest();
 
                 DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
@@ -573,12 +450,11 @@ namespace RumDice.Core {
                     request.GroupID = context.GroupId;
                     request.Flag = context.Flag;
                     request.SubType=context.GroupRequestType.ToString();
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupRequest(request);
+                onReceived(request, AllType.GroupRequest);
                 next();
             });
 

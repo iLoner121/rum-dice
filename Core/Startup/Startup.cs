@@ -76,6 +76,7 @@ public class Startup {
         var host = new HostBuilder()
             .UseContentRoot(applicationDirectory)
             .UseConsoleLifetime()
+            .UseDefaultServiceProvider(options => options.ValidateScopes = true)
             .ConfigureLogging(logging => logging.ClearProviders())
             .ConfigureServices(services => {
                 services.AddSingleton(config.Env);
@@ -87,11 +88,13 @@ public class Startup {
                 services.AddSingleton<EventManager>();
                 services.AddSingleton<ModuleManager>();
                 services.AddRumModules([typeof(Startup).Assembly]);
-                services.AddSingleton<QQClientConnector>();
-                services.AddSingleton<KookClientConnector>();
-                services.AddSingleton<IMsgPipeline, MsgPipeline>();
+                services.AddSingleton<IPlatformClient, QQClientConnector>();
+                services.AddSingleton<IPlatformClient, KookClientConnector>();
+                services.AddSingleton<MessageProcessor>();
+                services.AddSingleton<MessageSender>();
+                services.AddSingleton<IMessageSender>(provider => provider.GetRequiredService<MessageSender>());
+                services.AddSingleton<MessageReceiver>();
                 services.AddSingleton<IRumTimer, RumTimer>();
-                services.AddSingleton<IClientCPanel, ClientCPanel>();
                 services.AddHostedService<Initializer>();
                 configure?.Invoke(services);
             })

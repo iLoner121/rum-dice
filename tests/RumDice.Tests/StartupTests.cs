@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using RumDice.Core;
 using RumDice.Core.Startup;
@@ -145,15 +146,8 @@ public sealed class StartupTests {
                 KookToken = "fixture-credential"
             }
         }));
-        var calls = new List<string>();
         var timerCalls = new List<string>();
-        // The real connectors resolve the pipeline before contacting their platforms.
-        IServiceProvider BeforeConnection(string platform) => InterfaceStub.Create<IServiceProvider>((method, args) => {
-            Assert.Equal(nameof(IServiceProvider.GetService), method.Name);
-            Assert.Equal(typeof(IMsgPipeline), Assert.Single(args!));
-            calls.Add(platform);
-            throw new InvalidOperationException("test-only connection marker");
-        });
+        RecordingPlatformClient[] clients = [];
 
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
         ThreadPool.GetMaxThreads(out int maxWorkers, out int maxIo);
@@ -163,15 +157,11 @@ public sealed class StartupTests {
                 // A second read during Host construction would fail.
                 File.Move(config, config + ".used");
                 using var host = Startup.BuildHost(settings, temp.Root, services => {
-                    services.AddSingleton(provider => new QQClientConnector(
-                        BeforeConnection("QQ"), provider.GetRequiredService<IRumLogger>()));
-                    services.AddSingleton(provider => new KookClientConnector(
-                        BeforeConnection("KOOK"), provider.GetRequiredService<IRumLogger>()));
-                    services.AddSingleton(InterfaceStub.Create<IMsgPipeline>((method, args) => {
-                        Assert.Equal(nameof(IMsgPipeline.Initialize), method.Name);
-                        Assert.Equal(0, args![0]);
-                        return ValueTask.CompletedTask;
-                    }));
+                    var server = settings.Env.Setting.ServerConfig;
+                    clients = [new(BotType.QQbot, server.QQbot), new(BotType.KOOKbot, server.KOOKbot)];
+                    services.RemoveAll<IPlatformClient>();
+                    foreach (var client in clients)
+                        services.AddSingleton<IPlatformClient>(client);
                     services.AddSingleton(InterfaceStub.Create<IRumTimer>((method, args) => {
                         timerCalls.Add(method.Name);
                         switch (method.Name) {
@@ -189,10 +179,10 @@ public sealed class StartupTests {
                     }));
                 });
                 await host.StartAsync();
+                await host.StopAsync();
             });
-            Assert.Equal(1, runResult);
-            Assert.Contains("Host startup failed", error.ToString());
-            Assert.DoesNotContain("test-only connection marker", error.ToString());
+            Assert.Equal(0, runResult);
+            Assert.Empty(error.ToString());
         } finally {
             ThreadPool.SetMaxThreads(maxWorkers, maxIo);
             ThreadPool.SetMinThreads(minWorkers, minIo);
@@ -200,9 +190,10 @@ public sealed class StartupTests {
 
         Assert.Equal([nameof(IRumTimer.PrepareSchedules), nameof(IRumTimer.CommitSchedules),
             nameof(IRumTimer.StartTimer)], timerCalls);
-        Assert.Equal(qqEnabled, calls.Contains("QQ"));
-        Assert.Equal(kookEnabled, calls.Contains("KOOK"));
-        Assert.Equal((qqEnabled ? 1 : 0) + (kookEnabled ? 1 : 0), calls.Count);
+        Assert.Equal(qqEnabled ? 1 : 0, clients[0].Starts);
+        Assert.Equal(kookEnabled ? 1 : 0, clients[1].Starts);
+        foreach (var client in clients)
+            Assert.Equal(client.IsEnabled, client.OnReceived?.Target is MessageReceiver);
         if (resources == "missing")
             Assert.False(Directory.Exists(root));
         Assert.True(Directory.Exists(Path.Combine(instance, "Log")));
@@ -215,6 +206,19 @@ public sealed class StartupTests {
             Assert.Equal(originalDeckBytes, File.ReadAllBytes(Path.Combine(root, "Deck", "AllDeck.json")));
             Assert.Equal(originalCharacterBytes, File.ReadAllBytes(Path.Combine(root, "Character", "CharacterList.json")));
         }
+    }
+
+    [Fact]
+    public async Task FailedHostStartupDoesNotExposeConnectionDetails() {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Root, "AppSetting.json");
+        File.WriteAllText(path, """{"ServerConfig":{"QQbot":true,"KOOKbot":false}}""");
+        using var error = new StringWriter();
+        int result = await Startup.ExecuteAsync(["run"], temp.Root, TextWriter.Null, error,
+            _ => throw new InvalidOperationException("test-only connection marker"));
+        Assert.Equal(1, result);
+        Assert.Contains("Host startup failed", error.ToString());
+        Assert.DoesNotContain("test-only connection marker", error.ToString());
     }
 
     private static async Task<(int Code, string Output, string Error)> Execute(string root, params string[] args) {

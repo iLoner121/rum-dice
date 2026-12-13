@@ -10,7 +10,7 @@ public sealed class EventManager(
     MatchCenter matchCenter,
     IServiceScopeFactory scopeFactory,
     IRumLogger logger,
-    IClientCPanel cpanel) {
+    IMessageSender sender) {
     private FrozenDictionary<AllType, ImmutableArray<EventBinding>> _listenerTable =
         FrozenDictionary<AllType, ImmutableArray<EventBinding>>.Empty;
 
@@ -62,13 +62,13 @@ public sealed class EventManager(
                 case null:
                     return;
                 case string text:
-                    await cpanel.SendMsgAsync(text, post);
+                    await sender.SendMessageAsync(text, post);
                     break;
                 case Send send:
-                    await cpanel.SendMsgAsync(send, post);
+                    await sender.SendMessageAsync(send);
                     break;
                 case List<Send> batch:
-                    await cpanel.SendMsgAsync(batch, post);
+                    await sender.SendMessageAsync(batch);
                     break;
                 default:
                     logger.Warn("EventManager", $"该回复接口具备错误的返回格式：{method.Name}");

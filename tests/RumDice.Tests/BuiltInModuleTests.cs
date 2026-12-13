@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using RumDice.Core;
 using RumDice.Core.Startup;
@@ -9,7 +10,8 @@ namespace RumDice.Tests;
 
 public sealed class BuiltInModuleTests : IAsyncLifetime {
     private readonly TemporaryDirectory _temp = new();
-    private readonly List<Send> _sent = [];
+    private readonly RecordingPlatformClient _platform = new(BotType.QQbot);
+    private readonly MessageSender _sender;
     private readonly IHost _host;
     private readonly EventManager _events;
     private readonly ReturnWordStore _replies;
@@ -37,13 +39,10 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
             """);
 
         _host = Startup.BuildHost(LaunchConfiguration.Load(config, run: false), _temp.Root, services => {
-            services.AddSingleton(InterfaceStub.Create<IMsgPipeline>((method, args) => {
-                if (method.Name != nameof(IMsgPipeline.Send))
-                    throw new InvalidOperationException(method.Name);
-                _sent.AddRange((List<Send>)args![0]!);
-                return null;
-            }));
+            services.RemoveAll<IPlatformClient>();
+            services.AddSingleton<IPlatformClient>(_platform);
         });
+        _sender = _host.Services.GetRequiredService<MessageSender>();
         _events = _host.Services.GetRequiredService<EventManager>();
         _replies = _host.Services.GetRequiredService<ReturnWordStore>();
     }
@@ -66,54 +65,64 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
         return Task.CompletedTask;
     }
 
-    private void SendPrivate(string text) => _events.HandlePrivateMessage(new PrivateMsg {
-        MsgType = MsgType.Private, BotType = BotType.QQbot, UserID = 10001, Msg = text
-    });
+    private async Task SendPrivateAsync(string text) {
+        _events.HandlePrivateMessage(new PrivateMsg {
+            MsgType = MsgType.Private, BotType = BotType.QQbot, UserID = 10001, Msg = text
+        });
+        await _sender.DrainOnceAsync(applyDelay: false);
+    }
 
-    private void SendGroup(string text) => _events.HandleGroupMessage(new GroupMsg {
-        MsgType = MsgType.Group, BotType = BotType.QQbot, GroupID = 20002, Msg = text
-    });
-
-    [Fact]
-    public void DeckManagerListsDecksAndExpandsDrawTemplateBeforeSending() {
-        SendPrivate("牌堆");
-        Assert.Contains("塔罗", Assert.Single(_sent).Msg);
-        _sent.Clear();
-        SendPrivate(".draw 塔罗");
-        Assert.Equal("抽牌结果：愚者", Assert.Single(_sent).Msg);
-        _sent.Clear();
-        SendPrivate(".draw a+b");
-        Assert.Equal("抽牌结果：符号牌", Assert.Single(_sent).Msg);
+    private async Task SendGroupAsync(string text) {
+        _events.HandleGroupMessage(new GroupMsg {
+            MsgType = MsgType.Group, BotType = BotType.QQbot, GroupID = 20002, Msg = text
+        });
+        await _sender.DrainOnceAsync(applyDelay: false);
     }
 
     [Fact]
-    public void CharacterManagerOnlyListsAndSwitchesCharactersInGroups() {
+    public async Task DeckManagerListsDecksAndExpandsDrawTemplateBeforeSending() {
+        await SendPrivateAsync("牌堆");
+        Assert.Contains("塔罗", Assert.Single(_platform.Sent).Msg);
+        _platform.Sent.Clear();
+        await SendPrivateAsync(".draw 塔罗");
+        Assert.Equal("抽牌结果：愚者", Assert.Single(_platform.Sent).Msg);
+        _platform.Sent.Clear();
+        await SendPrivateAsync(".draw a+b");
+        Assert.Equal("抽牌结果：符号牌", Assert.Single(_platform.Sent).Msg);
+    }
+
+    [Fact]
+    public async Task CharacterManagerOnlyListsAndSwitchesCharactersInGroups() {
         var original = _replies.ActiveReturnWordTable;
-        SendPrivate(".CharacterList");
-        SendPrivate("小雨.CharacterChange");
-        Assert.Empty(_sent);
+        await SendPrivateAsync(".CharacterList");
+        await SendPrivateAsync("小雨.CharacterChange");
+        Assert.Empty(_platform.Sent);
         Assert.Same(original, _replies.ActiveReturnWordTable);
 
-        SendGroup(".CharacterList");
-        Assert.Contains("1 小雨", Assert.Single(_sent).Msg);
-        _sent.Clear();
-        SendGroup("小雨.CharacterChange");
-        Assert.Equal("切换完成", Assert.Single(_sent).Msg);
+        await SendGroupAsync(".CharacterList");
+        Assert.Contains("1 小雨", Assert.Single(_platform.Sent).Msg);
+        _platform.Sent.Clear();
+        await SendGroupAsync("小雨.CharacterChange");
+        Assert.Equal("切换完成", Assert.Single(_platform.Sent).Msg);
         Assert.Equal("你好", _replies.ActiveReturnWordTable!.table["问候"]["default"]);
     }
 
     [Fact]
     public async Task ExampleAppliesPriorityExpandsEchoAndHandlesGroupRecall() {
-        SendPrivate(".prefixtest hello");
-        Assert.Equal("KW2：TestKeyWord2的参数", Assert.Single(_sent).Msg);
-        _sent.Clear();
-        SendPrivate("echo {echotest}");
-        Assert.Equal("回声：很高兴程序运行一切正常", Assert.Single(_sent).Msg);
-        _sent.Clear();
+        await SendPrivateAsync(".prefixtest hello");
+        Assert.Equal("KW2：TestKeyWord2的参数", Assert.Single(_platform.Sent).Msg);
+        _platform.Sent.Clear();
+        await SendPrivateAsync("echo {echotest}");
+        Assert.Equal("回声：很高兴程序运行一切正常", Assert.Single(_platform.Sent).Msg);
+        _platform.Sent.Clear();
+        await SendPrivateAsync("replytest");
+        Assert.Equal("KW2：TestKeyWord3的参数", Assert.Single(_platform.Sent).Msg);
+        _platform.Sent.Clear();
         await _events.HandleEvent(AllType.GroupRecall, new GroupRecallNotice {
             BotType = BotType.QQbot, GroupID = 20002
         });
-        var reply = Assert.Single(_sent);
+        await _sender.DrainOnceAsync(applyDelay: false);
+        var reply = Assert.Single(_platform.Sent);
         Assert.Contains("撤回", reply.Msg);
         Assert.Equal(20002, reply.GroupID);
     }

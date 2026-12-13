@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using RumDice.Core;
 using RumDice.Core.Startup;
 using RumDice.Framework;
@@ -30,17 +31,16 @@ public sealed class ArchitectureGuardTests {
     }
 
     [Fact]
-    public void FourLayerNamespaceDependenciesObeyStrictUnidirectionalBoundaryAndExplicitAllowList() {
+    public void FourLayerNamespaceDependenciesObeyStrictUnidirectionalBoundary() {
         string codeRoot = FindCodeRoot();
-        var usingCore = new Regex(@"^\s*using\s+RumDice\.Core\b", RegexOptions.Multiline);
+        var usingCore = new Regex(@"\bRumDice\.Core\b");
         var usingModule = new Regex(@"\bRumDice\.Module\b|\bIExample\b");
 
-        // Framework -> Core: ONLY ClientCPanel.cs is allowed (transitional, slated for deletion in T33).
         var frameworkUsingCore = EnumerateProductionSourceFiles(codeRoot, "Framework")
             .Where(f => usingCore.IsMatch(f.Content))
             .Select(f => f.RelativePath)
             .ToList();
-        Assert.Equal(["Framework/Service/ClientCPanel.cs"], frameworkUsingCore);
+        Assert.Empty(frameworkUsingCore);
 
         // Framework 和 Core 均不允许反向依赖业务模块。
         var frameworkUsingModule = EnumerateProductionSourceFiles(codeRoot, "Framework")
@@ -62,6 +62,20 @@ public sealed class ArchitectureGuardTests {
             .Select(f => f.RelativePath)
             .ToList();
         Assert.Empty(moduleUsingCore);
+    }
+
+    [Fact]
+    public void OnlyCompositionRootAndModuleActivatorMayResolveServicesDirectly() {
+        var root = FindCodeRoot();
+        var lookup = new Regex(@"\b(IServiceProvider|GetRequiredService|GetService|GetServices)\b");
+        var violations = new[] { "Framework", "Core", "Module" }
+            .SelectMany(layer => EnumerateProductionSourceFiles(root, layer))
+            .Where(file => !file.RelativePath.StartsWith("Core/Startup/", StringComparison.Ordinal))
+            .Where(file => file.RelativePath is not ("Framework/Interface/IModuleActivator.cs"
+                or "Framework/Service/DIModuleActivator.cs"))
+            .Where(file => lookup.IsMatch(file.Content))
+            .Select(file => file.RelativePath);
+        Assert.Empty(violations);
     }
 
     [Fact]
@@ -116,9 +130,15 @@ public sealed class ArchitectureGuardTests {
         Assert.NotNull(host.Services.GetRequiredService<ReturnWordStore>());
         Assert.NotNull(host.Services.GetRequiredService<IMsgTool>());
         Assert.NotNull(host.Services.GetRequiredService<MatchCenter>());
-        Assert.NotNull(host.Services.GetRequiredService<IMsgPipeline>());
+        Assert.NotNull(host.Services.GetRequiredService<MessageReceiver>());
+        var sender = host.Services.GetRequiredService<MessageSender>();
+        Assert.Same(sender, host.Services.GetRequiredService<IMessageSender>());
+        var platforms = host.Services.GetServices<IPlatformClient>().ToArray();
+        Assert.IsType<QQClientConnector>(Assert.Single(platforms, client => client.Platform == BotType.QQbot));
+        Assert.IsType<KookClientConnector>(Assert.Single(platforms, client => client.Platform == BotType.KOOKbot));
+        Assert.All(platforms, client => Assert.False(client.IsEnabled));
+        Assert.Contains(host.Services.GetServices<IHostedService>(), service => service is Initializer);
         Assert.NotNull(host.Services.GetRequiredService<IRumTimer>());
-        Assert.NotNull(host.Services.GetRequiredService<IClientCPanel>());
 
         var eventManager = Assert.Single(host.Services.GetServices<EventManager>());
         using var scope = host.Services.CreateScope();
@@ -132,7 +152,7 @@ public sealed class ArchitectureGuardTests {
         Assert.NotNull(host.Services.GetRequiredService<Example>());
         Assert.True(host.Services.GetRequiredService<MatchCenter>().TryMatchMessage("。Echo hi", out var result));
         Assert.Equal(nameof(Example.TestEcho), result.Rule.Method.Name);
-        Assert.Equal("很高兴程序运行一切正常", host.Services.GetRequiredService<IClientCPanel>().UseMyService("{ECHOTEST}"));
+        Assert.Equal("很高兴程序运行一切正常", host.Services.GetRequiredService<MessageProcessor>().Expand("{ECHOTEST}"));
     }
 
     [Fact]

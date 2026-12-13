@@ -4,6 +4,13 @@ namespace RumDice.Framework;
 /// 纯无状态的消息解析与回信包构造静态辅助工具。
 /// </summary>
 public static class MsgHelper {
+    internal static MsgType GetSendTarget(Send send) => send.MsgType switch {
+        MsgType.Group or MsgType.Private => send.MsgType,
+        _ when send.UserID != 0 => MsgType.Private,
+        _ when send.GroupID != 0 => MsgType.Group,
+        _ => MsgType.None
+    };
+
     public static MsgType GetMsgType(Post post) {
         var baseMsg = (BaseMsg)post;
         return baseMsg.MsgType;

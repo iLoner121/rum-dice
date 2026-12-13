@@ -56,7 +56,7 @@ public sealed class ModuleManagerTests {
         f.Events.HandleGroupMessage(new GroupMsg { Msg = "echo" });
         await f.Events.HandleEvent(AllType.Start, new Post());
         Assert.Equal(["pong", "pong", "greeting"], f.Sender.Sent.Select(s => s.Text));
-        Assert.Equal("value(draw:x)", f.Client.UseMyService("{draw:x}"));
+        Assert.Equal("value(draw:x)", f.Processor.Expand("{draw:x}"));
         f.Timer.RunDue(DateTimeOffset.Now.AddMinutes(3));
         Assert.Equal(["tick"], f.Log.Calls);
         Assert.Equal(5, activator.Resolutions);

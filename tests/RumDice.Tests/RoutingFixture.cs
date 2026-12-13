@@ -27,7 +27,7 @@ public sealed class EchoModule(CallLog log) : IDisposable {
     public string Check(Post _) => "checked";
 
     [EventListener(AllType.Start)]
-    [EventListener(AllType.Send)]
+    [EventListener(AllType.Post)]
     public string Greet(Post _) => "greeting";
 
     [InnerService("draw:")]
@@ -49,7 +49,7 @@ internal sealed class RoutingFixture : IDisposable {
     public ModuleManager Manager { get; }
     public EventManager Events { get; }
     public RumTimer Timer { get; }
-    public ClientCPanel Client { get; }
+    public MessageProcessor Processor { get; }
     public ModuleBundle Bundle { get; }
     private readonly ServiceProvider _provider;
 
@@ -67,7 +67,7 @@ internal sealed class RoutingFixture : IDisposable {
         Match = new MatchCenter(logger);
         Events = new EventManager(Match, factory, logger, Sender.Client);
         Timer = new RumTimer(factory, logger);
-        Client = new ClientCPanel(logger, _provider, Match, factory);
+        Processor = new MessageProcessor(Match, factory, logger);
         Manager = new ModuleManager(Match, Events, Timer);
         Bundle = _provider.GetRequiredService<ModuleBundle>();
     }

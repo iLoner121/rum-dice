@@ -80,7 +80,7 @@ public sealed class RoutingTests {
         Assert.Equal(2, f.Log.Disposed);
         Assert.True(f.Match.TryMatchInnerService("DRAW:Special:x", out var rule));
         Assert.Equal("draw:special:", rule.Prefix);
-        Assert.Equal("value(draw:a+b)(split)", f.Client.UseMyService("{draw:a+b}{split}"));
+        Assert.Equal("value(draw:a+b)(split)", f.Processor.Expand("{draw:a+b}{split}"));
         Assert.Equal(3, f.Log.Disposed);
         Assert.Empty(f.Diagnostics);
     }
