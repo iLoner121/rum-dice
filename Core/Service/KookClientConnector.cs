@@ -1,33 +1,18 @@
-﻿using Kook;
+using Kook;
 using Kook.WebSocket;
-using Microsoft.CodeAnalysis;
-using Microsoft.Extensions.DependencyInjection;
 using RumDice.Framework;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection.Metadata;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace RumDice.Core {
-    public class KookClientConnector : IBaseClient {
-        KookSocketClient _client { get; set; }
-        readonly IServiceProvider _serviceProvider;
-        readonly IRumLogger _logger;
+    public sealed class KookClientConnector(RuntimeEnv env, IRumLogger logger) : IPlatformClient {
+        private KookSocketClient? _client;
 
-        public KookClientConnector(IServiceProvider serviceProvider, IRumLogger logger) {
-            _serviceProvider = serviceProvider;
-            _logger = logger;
-        }
+        public BotType Platform => BotType.KOOKbot;
+        public bool IsEnabled => env.Setting.ServerConfig.KOOKbot;
 
-
-        public void RunServer(string token) {
-            RunServerAsync(token).AsTask().Wait();
-        }
-        public async ValueTask RunServerAsync(string token) {
-            var mp = _serviceProvider.GetRequiredService<IMsgPipeline>();
-
+        public async ValueTask StartAsync(Action<Post, AllType> onReceived, CancellationToken cancellationToken = default) {
+            ArgumentNullException.ThrowIfNull(onReceived);
+            cancellationToken.ThrowIfCancellationRequested();
+            string token = env.Setting.ServerConfig.KookToken;
             _client = new KookSocketClient(new KookSocketConfig {
                 AlwaysDownloadUsers = false,
                 AlwaysDownloadVoiceStates = false,
@@ -40,7 +25,7 @@ namespace RumDice.Core {
 
             _client.Log += msg => {
                 if (msg.Message is { } message)
-                    _logger.Info(msg.Source, string.IsNullOrEmpty(token)
+                    logger.Info(msg.Source, string.IsNullOrEmpty(token)
                         ? message : message.Replace(token, "[REDACTED]", StringComparison.Ordinal));
                 return Task.CompletedTask;
             };
@@ -58,7 +43,7 @@ namespace RumDice.Core {
 
             #endregion
 
-            #region BaseSocketClient 
+            #region BaseSocketClient
 
             _client.ChannelCreated += channel => Task.CompletedTask;
             _client.ChannelDestroyed += channel => Task.CompletedTask;
@@ -70,9 +55,8 @@ namespace RumDice.Core {
             _client.DirectReactionRemoved += (message, channel, user, reaction) => Task.CompletedTask;
 
             // 接收信息
-            _client.MessageReceived += (message, author, channel) =>
-            {
-                if((bool)author.IsBot)
+            _client.MessageReceived += (message, author, channel) => {
+                if (author.IsBot is not false)
                     return Task.CompletedTask;
 
                 GroupMsg msg = new GroupMsg();
@@ -97,12 +81,11 @@ namespace RumDice.Core {
                     //msg.Age
                     msg.GroupID = (long)channel.Id;
                     msg.Card = author.Nickname!=null?author.Nickname:author.Username;
-                }
-                catch (Exception ex){
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvGroupMsg(msg);
+                onReceived(msg, AllType.GroupMsg);
 
                 return Task.CompletedTask;
             };
@@ -112,7 +95,7 @@ namespace RumDice.Core {
             _client.MessageUnpinned += (before, after, channel, @operator) => Task.CompletedTask;
 
             _client.DirectMessageReceived += (message, author, channel) => {
-                if ((bool)author.IsBot)
+                if (author.IsBot is not false)
                     return Task.CompletedTask;
 
                 PrivateMsg msg = new PrivateMsg();
@@ -135,12 +118,11 @@ namespace RumDice.Core {
                     msg.NickName = author.Username;
                     //msg.Sex
                     //msg.Age
-                }
-                catch (Exception ex) {
-                    _logger.Warn(ex, "数据包转换出错");
+                } catch (Exception ex) {
+                    logger.Warn(ex, "数据包转换出错");
                 }
 
-                mp.RecvPrivateMsg(msg);
+                onReceived(msg, AllType.PrivateMsg);
 
                 return Task.CompletedTask;
             };
@@ -183,41 +165,24 @@ namespace RumDice.Core {
 
             #endregion
 
-            await _client.LoginAsync(TokenType.Bot,token);
+            await _client.LoginAsync(TokenType.Bot, token);
             await _client.StartAsync();
         }
 
-        public void SendGroupMsg(Send send) {
-            string referenceId = null;
-            var channel = _client.GetChannel((ulong)send.GroupID);
-            if (channel is SocketTextChannel textChannel) {
-                if(send is not KookSend ks) {
-                    var result = textChannel.SendTextAsync(send.Msg);
-                } else {
-                    if (ks.KookMsgType==KookMsgType.Code) {
-                        send.Msg = $"`{send.Msg}`";
-                    }
-                    var result = textChannel.SendTextAsync(send.Msg);
-                }
-                return;
+        public async ValueTask SendAsync(Send send, CancellationToken cancellationToken = default) {
+            cancellationToken.ThrowIfCancellationRequested();
+            var client = _client ?? throw new InvalidOperationException("KOOK 客户端尚未启动");
+            string text = send is KookSend { KookMsgType: KookMsgType.Code } ? $"`{send.Msg}`" : send.Msg;
+            switch (MsgHelper.GetSendTarget(send)) {
+                case MsgType.Group:
+                    if (client.GetChannel((ulong)send.GroupID) is SocketTextChannel channel)
+                        await channel.SendTextAsync(text);
+                    break;
+                case MsgType.Private:
+                    if (client.GetUser((ulong)send.UserID) is SocketUser user)
+                        await user.SendTextAsync(text);
+                    break;
             }
-            return;
-        }
-
-        public void SendPrivateMsg(Send send) {
-            var user = _client.GetUser((ulong)send.UserID);
-            if(user is SocketUser u) {
-                if(send is not KookSend ks) {
-                    var result = u.SendTextAsync(send.Msg);
-                } else {
-                    if(ks.KookMsgType == KookMsgType.Code) {
-                        send.Msg = $"`{send.Msg}`";
-                    }
-                    var result = u.SendTextAsync(send.Msg);
-                }
-                return;
-            }
-            return;
         }
     }
 }
