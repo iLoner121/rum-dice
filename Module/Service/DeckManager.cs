@@ -10,14 +10,18 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace RumDice.Module {
-    public class DeckManager :IDeckManager {
+    [RumModule]
+    public class DeckManager {
         // 该实例仅用于初始化，平时会被设为null
         private Deck? deck;
         private readonly DataCenter _dataCenter;
         private readonly IRumLogger _logger;
         private readonly IMsgTool _msgTool;
 
-        public DeckManager(DataCenter dataCenter, IRumLogger logger, IMsgTool msgTool) {
+        public DeckManager(
+            DataCenter dataCenter,
+            IRumLogger logger,
+            IMsgTool msgTool) {
             _dataCenter = dataCenter;
             _logger = logger;
             _msgTool = msgTool;
@@ -63,6 +67,8 @@ namespace RumDice.Module {
         }
 
         // 回复接口牌堆列表
+        [ExactMatch("deck", "牌堆")]
+        [KeyWordMatch("decklist", "显示牌堆", Mode = MatchMode.Contains, WholeWord = true)]
         public string DeckList(Post post) {
             if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
@@ -82,6 +88,7 @@ namespace RumDice.Module {
         }
 
         // 回复接口抽卡
+        [CommandMatch("draw", AllowBare = true)]
         public string DrawCard(Post post) {
             var msg = _msgTool.GetTextMsg(post);
             var deckname = _msgTool.GetMsgWithoutPrefix(msg, "draw");
@@ -102,6 +109,7 @@ namespace RumDice.Module {
         }
 
         // 内置服务抽卡
+        [InnerService("draw:")]
         public string DrawCard(string command) {
             if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "";
@@ -123,6 +131,7 @@ namespace RumDice.Module {
 
 
         // 牌组功能初始化
+        [EventListener(AllType.Start)]
         public void Initialize(Post post) {
             // 牌堆地址默认值
             const string allDeckPath = "Deck/AllDeck.json";

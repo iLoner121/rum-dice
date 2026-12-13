@@ -1,83 +1,110 @@
-using System.Reflection;
-using Microsoft.Extensions.DependencyInjection;
 using RumDice.Core;
 using RumDice.Framework;
+using RumDice.Module;
 using Xunit;
 
 namespace RumDice.Tests;
 
 public sealed class RoutingTests {
-    public sealed class EchoService { public string Echo(Post _) => "pong"; }
-
-    private readonly IRumLogger logger = InterfaceStub.Create<IRumLogger>((_, _) => null);
-    private readonly MatchCenter matchCenter;
-    private readonly RecordingSender sender = new();
-    private readonly EchoService service = new();
-    private static readonly MethodInfo Echo = typeof(EchoService).GetMethod(nameof(EchoService.Echo))!;
-
-    public RoutingTests() => matchCenter = new MatchCenter(logger);
-
-    private EventManager Create() {
-        var services = InterfaceStub.Create<IServiceManager>((m, args) =>
-            m.Name == "GetService" && (Type)args![0]! == typeof(EchoService) ? service
-                : throw new InvalidOperationException(m.Name));
-        return new EventManager(matchCenter, services, new ServiceCollection().BuildServiceProvider(), logger, sender.Client);
-    }
-
-    private void Add(string name, string keyword, int priority = 3, int scope = 2, MethodInfo? target = null) {
-        matchCenter.RegisterCommand(
-            new List<KeyWordAttribute> { new KeyWordAttribute(keyword, isFullMatch: true) },
-            name,
-            new MyMethodInfo(target ?? Echo) { Priority = priority, Scope = scope });
-    }
-
-    [Fact]
-    public void ExactCommandResolvesRealMethod() {
-        Add("echo", "echo");
-        Assert.True(Create().MatchFunc("echo", 1, out var method));
-        Assert.Equal(Echo, method);
+    [Theory]
+    [InlineData("echo")]
+    [InlineData(" 前缀 say something\t后缀  ")]
+    [InlineData("\tSAY HELLO ")]
+    public void MultipleAttributesAndPhrasesResolveRealMethodWithoutChangingMessage(string input) {
+        using var f = new RoutingFixture();
+        f.Manager.Load(f.Bundle);
+        Assert.True(f.Match.TryMatchMessage(input, out var match));
+        Assert.Equal(typeof(EchoModule).GetMethod(nameof(EchoModule.Echo)), match.Rule.Method);
+        Assert.Equal(7, match.Rule.Priority);
+        Assert.Equal(ChatScope.Group, match.Rule.Scope);
+        var post = new GroupMsg { Msg = input };
+        f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
+        Assert.Empty(f.Sender.Sent);
+        f.Events.HandleGroupMessage(post);
+        Assert.Equal(("pong", (Post)post), Assert.Single(f.Sender.Sent));
+        Assert.Equal(input, post.Msg);
+        Assert.Equal(1, f.Log.Disposed);
     }
 
     [Theory]
-    [InlineData("unknown")]
+    [InlineData(null)]
     [InlineData("")]
+    [InlineData("  \t")]
+    [InlineData("unknown")]
     [InlineData("echo extra")]
-    public void NonmatchingInputDoesNotResolve(string input) {
-        Add("echo", "echo");
-        Assert.False(Create().MatchFunc(input, 1, out var method));
-        Assert.Null(method);
+    [InlineData("hello")]
+    [InlineData("say")]
+    [InlineData("Xsay something")]
+    [InlineData("checkmate")]
+    [InlineData(".check123")]
+    [InlineData("。checkx")]
+    [InlineData("roll20")]
+    public void NonmatchingInputDoesNotResolve(string? input) {
+        using var f = new RoutingFixture();
+        f.Manager.Load(f.Bundle);
+        Assert.False(f.Match.TryMatchMessage(input, out _));
+    }
+
+    [Theory]
+    [InlineData(".r1d100", ".r")]
+    [InlineData("。R1d100", "。R")]
+    [InlineData(".Roll1d20", ".Roll")]
+    [InlineData("r", "r")]
+    [InlineData("roll\t20", "roll")]
+    [InlineData(".check", ".check")]
+    [InlineData("。check\u3000abc", "。check")]
+    [InlineData("check name", "check")]
+    public void ExpandedCommandMatchesRespectBoundariesAndLongestPrefix(string input, string prefix) {
+        using var f = new RoutingFixture();
+        f.Manager.Load(f.Bundle);
+        Assert.True(f.Match.TryMatchMessage(input, out var result));
+        Assert.Equal(prefix, result.MatchedText);
+        if (result.Rule.Method.Name == nameof(EchoModule.Roll)) {
+            Assert.Equal(int.MinValue, result.Rule.Priority);
+            Assert.Equal(ChatScope.Both, result.Rule.Scope);
+            f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
+            Assert.Equal("rolled", Assert.Single(f.Sender.Sent).Text);
+        }
     }
 
     [Fact]
-    public void GroupOnlyCommandIsExcludedFromPrivateRouting() {
-        Add("echo", "echo", scope: 1);
-        Assert.False(Create().MatchFunc("echo", 1, out _));
-        Assert.True(Create().MatchFunc("echo", 3, out _));
+    public async Task EventBroadcastAndInnerServiceResolveAndDisposeEachHandlerSeparately() {
+        using var f = new RoutingFixture();
+        f.Manager.Load(f.Bundle);
+        var post = new Post();
+        await f.Events.HandleEvent(AllType.Honor, post);
+        Assert.Empty(f.Sender.Sent);
+        await f.Events.HandleEvent(AllType.Start, post);
+        Assert.Equal(["pong", "greeting"], f.Sender.Sent.Select(s => s.Text));
+        Assert.All(f.Sender.Sent, item => Assert.Same(post, item.Context));
+        Assert.Equal(2, f.Log.Disposed);
+        Assert.True(f.Match.TryMatchInnerService("DRAW:Special:x", out var rule));
+        Assert.Equal("draw:special:", rule.Prefix);
+        Assert.Equal("value(draw:a+b)(split)", f.Client.UseMyService("{draw:a+b}{split}"));
+        Assert.Equal(3, f.Log.Disposed);
+        Assert.Empty(f.Diagnostics);
     }
 
-    [Fact]
-    public void SmallerPriorityWinsEvenWhenRegisteredLater() {
-        var high = typeof(string).GetMethod(nameof(string.ToString), Type.EmptyTypes)!;
-        Add("low", "echo", priority: 5);
-        Add("high", "echo", priority: 1, target: high);
-        Assert.True(Create().MatchFunc("echo", 1, out var method));
-        Assert.Equal(high, method);
-    }
-
-    [Fact]
-    public async Task EventInvokesHandlerAndRecordsReplyWithoutNetwork() {
-        var kind = Enum.GetValues<AllType>()[0];
-        matchCenter.RegisterListener(kind, new MyMethodInfo(Echo));
-        var post = new GroupMsg { Msg = "echo" };
-        await Create().HandleEvent(kind, post);
-        var sent = Assert.Single(sender.Sent);
-        Assert.Equal("pong", sent.Text);
-        Assert.Same(post, sent.Context);
-    }
-
-    [Fact]
-    public async Task EventWithoutListenersSendsNothing() {
-        await Create().HandleEvent(Enum.GetValues<AllType>()[0], new GroupMsg());
-        Assert.Empty(sender.Sent);
+    [Theory]
+    [InlineData(".drawA", nameof(DeckManager.DrawCard), ChatScope.Private)]
+    [InlineData("draw A", nameof(DeckManager.DrawCard), ChatScope.Group)]
+    [InlineData("deck", nameof(DeckManager.DeckList), ChatScope.Group)]
+    [InlineData("牌堆", nameof(DeckManager.DeckList), ChatScope.Private)]
+    [InlineData("help 显示牌堆", nameof(DeckManager.DeckList), ChatScope.Group)]
+    [InlineData("decklist now", nameof(DeckManager.DeckList), ChatScope.Group)]
+    [InlineData("。echo ok", nameof(Example.TestEcho), ChatScope.Private)]
+    [InlineData(".prefixtA", nameof(Example.TestKeyWord1), ChatScope.Private)]
+    [InlineData(".PrefixTest", nameof(Example.TestKeyWord2), ChatScope.Group)]
+    [InlineData("replytest", nameof(Example.TestKeyWord3), ChatScope.Private)]
+    [InlineData("德洛莉丝!", nameof(Example.TestDolores), ChatScope.Group)]
+    [InlineData("德洛莉丝！", null, ChatScope.Private)]
+    [InlineData(".CharacterList", nameof(CharacterManager.ShowCharacterList), ChatScope.Group)]
+    [InlineData("A.CharacterChange", nameof(CharacterManager.CharacterChange), ChatScope.Group)]
+    [InlineData("A.CharacterChange", null, ChatScope.Private)]
+    public void BuiltinDeclarationsFollowDesign(string message, string? method, ChatScope scope) {
+        using var f = new RoutingFixture();
+        f.Manager.Load(ModuleScanner.Scan("builtin", [typeof(DeckManager).Assembly]).Bundle);
+        bool matched = f.Match.TryMatchMessage(message, out var result, r => (r.Scope & scope) != 0);
+        Assert.Equal(method, matched ? result.Rule.Method.Name : null);
     }
 }

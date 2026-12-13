@@ -13,15 +13,19 @@ namespace RumDice.Framework {
         readonly IRumLogger _logger;
         readonly IServiceProvider _serviceProvider;
         readonly MatchCenter _matchCenter;
-        readonly IServiceManager _serviceManager;
-        IMsgPipeline _messagePipeline;
-        IEventManager _eventManager;
+        readonly IServiceScopeFactory _scopeFactory;
+        private IMsgPipeline MessagePipeline => _serviceProvider.GetRequiredService<IMsgPipeline>();
+        private EventManager EventManager => _serviceProvider.GetRequiredService<EventManager>();
 
-        public ClientCPanel(IRumLogger logger, IServiceProvider serviceProvider, MatchCenter matchCenter, IServiceManager serviceManager) {
+        public ClientCPanel(
+            IRumLogger logger,
+            IServiceProvider serviceProvider,
+            MatchCenter matchCenter,
+            IServiceScopeFactory scopeFactory) {
             _logger = logger;
             _serviceProvider = serviceProvider;
             _matchCenter = matchCenter;
-            _serviceManager = serviceManager;
+            _scopeFactory = scopeFactory;
         }
 
 
@@ -43,21 +47,14 @@ namespace RumDice.Framework {
         }
 
         public void SendMsg(List<Send> sends, Post post) {
-            if (_messagePipeline == null) {
-                _messagePipeline = (IMsgPipeline)_serviceProvider.GetService<IMsgPipeline>();
-            }
-            if (_eventManager == null) {
-                _eventManager = (IEventManager)_serviceProvider.GetService<IEventManager>();
-            }
-
             List<Send> sendquene = new();
             foreach (var send in sends) {
                 send.Msg = UseMyService(send.Msg);
                 var temps = SplitSend(send, post);
                 sendquene.AddRange(temps);
             }
-            _messagePipeline.Send(sendquene);
-            _eventManager.HandleEvent(AllType.Send, post);
+            MessagePipeline.Send(sendquene);
+            _ = EventManager.HandleEvent(AllType.Send, post);
         }
 
         public async ValueTask SendMsgAsync(string s, Post post) {
@@ -81,21 +78,14 @@ namespace RumDice.Framework {
         public async ValueTask SendMsgAsync(List<Send> sends, Post post) {
             if(sends==null || sends.Count==0) return;
 
-            if (_messagePipeline == null) {
-                _messagePipeline = (IMsgPipeline)_serviceProvider.GetService<IMsgPipeline>();
-            }
-            if(_eventManager == null) {
-                _eventManager = (IEventManager)_serviceProvider.GetService<IEventManager>();
-            }
-
             List<Send> sendquene = new();
             foreach (var send in sends) {
                 send.Msg = UseMyService(send.Msg);
                 var temps = SplitSend(send, post);
                 sendquene.AddRange(temps);
             }
-            _messagePipeline.Send(sendquene);
-            await _eventManager.HandleEvent(AllType.Send, post);
+            MessagePipeline.Send(sendquene);
+            await EventManager.HandleEvent(AllType.Send, post);
         }
 
         public List<Send> SplitSend(Send send, Post post) {
@@ -138,29 +128,20 @@ namespace RumDice.Framework {
                     } else if (!match.StartsWith("draw:")) {
                         isRepeat = true;
                     }
+                    _matchCenter.TryMatchInnerService(tmatch, out var rule);
                     // 尝试抽牌次数
                     int tryTimes = 0;
                     do {
-                        // 产生匹配词
-                        foreach (var method in _matchCenter.ServiceTable) {
-                            if (tmatch.StartsWith(method.Key, StringComparison.OrdinalIgnoreCase)) {
-                                string? rep = null;
-                                try {
-                                    var service = _serviceManager.GetService(method.Value.MethodInfo.DeclaringType);
-                                    rep = method.Value.MethodInfo.Invoke(service, new object[] { tmatch }).ToString();
-                                }
-                                catch (Exception ex) {
-                                    _logger.Error(ex, "内置服务调用失败");
-                                }
-
-                                if (rep == null) {
-                                    continue;
-                                }
-                                if (rep is string) {
-                                    res = rep;
-                                    break;
-                                }
-                            }
+                        if (rule is null)
+                            break;
+                        try {
+                            using var scope = _scopeFactory.CreateScope();
+                            var service = rule.Activator.Resolve(scope.ServiceProvider, rule.DeclaringType);
+                            res = rule.Method.Invoke(service, [tmatch])?.ToString() ?? "";
+                        } catch (Exception ex) {
+                            _logger.Error(ex, "内置服务调用失败");
+                            res = "";
+                            break;
                         }
                         // 判断是否匹配结束
                         if (!isRepeat && !res.Equals("")) {
@@ -183,8 +164,9 @@ namespace RumDice.Framework {
 
                     _logger.Debug("EventManager", $"在回复语句中识别到 {temp} 指令，将替换为 \"{res}\"");
                     // 只替换最靠前的一个匹配项
-                    Regex r = new Regex(temp);
-                    s = r.Replace(s, res, 1);
+                    int index = s.IndexOf(temp, StringComparison.Ordinal);
+                    if (index >= 0)
+                        s = s.Remove(index, temp.Length).Insert(index, res);
                 }
             }
             _logger.Debug("EventManager", "最终回复语句已经生成");
@@ -202,7 +184,7 @@ namespace RumDice.Framework {
                 return;
             if (sends.Count == 0)
                 return;
-            _messagePipeline.Send(sends);
+            MessagePipeline.Send(sends);
         }
 
         public async ValueTask SendOperationAsync(Send send) {
@@ -217,7 +199,7 @@ namespace RumDice.Framework {
                 return;
             if (sends.Count == 0)
                 return;
-            _messagePipeline.Send(sends);
+            MessagePipeline.Send(sends);
         }
 
     }

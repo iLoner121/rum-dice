@@ -1,131 +1,130 @@
-using RumDice.Module;
-using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
-using System.Text;
-using System.Threading.Tasks;
+using System.Globalization;
+using Microsoft.Extensions.DependencyInjection;
 
-namespace RumDice.Framework {
-    public class RumTimer : IRumTimer {
-        static System.Threading.Timer _timer;
-        readonly IServiceManager _serviceManager;
-        readonly IRumLogger _logger;
+namespace RumDice.Framework;
 
-        List<SetTimerAttribute> Timers = new();
+public sealed class RumTimer(
+    IServiceScopeFactory scopeFactory,
+    IRumLogger logger) : IRumTimer, IDisposable {
+    private readonly object _syncLock = new();
+    private IReadOnlyList<TimerItem> _scheduleTable = Array.Empty<TimerItem>();
+    private readonly List<TimerItem> _actionTable = [];
+    private Timer? _timer;
 
-        void HandleTimers(object obj) {
-            List<SetTimerAttribute> remove = new();
-            lock (Timers) {
-                DateTime now = DateTime.Now;
-                foreach (var timer in Timers) {
-                    if (timer.IsClock) {
-                        DateTime clock = Convert.ToDateTime(timer.ClockTime);
-                        if (!(now.Hour == clock.Hour && now.Minute == clock.Minute && now.Second == clock.Second))
-                            continue;
-                        if (timer.RemindTime != -1) {
-                            if (--timer.RemindTime == 0)
-                                remove.Add(timer);
-                        }
-                        if (timer.IsMethodInfo) {
-                            InvokeMethod(timer.MethodInfo);
-                        } else {
-                            InvokeMethod(timer.Action);
-                        }
-                        continue;
-                    }
-                    long tsNow = DateTimeOffset.Now.ToUnixTimeSeconds();
-                    if (tsNow - timer.LastTimeStamp < timer.Duration)
-                        continue;
+    public IReadOnlyList<TimerItem> PrepareSchedules(IReadOnlyList<TimerRule> ruleTable) {
+        // 未替换的来源沿用同一条规则对象，保留上次触发时间和剩余次数（含已耗尽的任务）。
+        var current = new Dictionary<TimerRule, TimerItem>(ReferenceEqualityComparer.Instance);
+        lock (_syncLock) {
+            foreach (var item in _scheduleTable)
+                current.Add(item.Rule!, item);
+        }
 
-                    if (timer.RemindTime != -1) {
-                        if (--timer.RemindTime == 0)
-                            remove.Add(timer);
-                    }
-                    timer.LastTimeStamp = tsNow;
-                    if (timer.IsMethodInfo) {
-                        InvokeMethod(timer.MethodInfo);
-                    } else {
-                        InvokeMethod(timer.Action);
-                    }
-                    continue;
-                }
-                foreach(var item in remove) {
-                    Timers.Remove(item);
-                }
+        var prepared = new List<TimerItem>(ruleTable.Count);
+        foreach (var rule in ruleTable) {
+            if (rule.Method is null || rule.DeclaringType is null)
+                throw new InvalidOperationException($"{rule.SourceId} 的定时任务缺少处理方法或模块类型");
+            if (current.TryGetValue(rule, out var item)) {
+                prepared.Add(item);
+                continue;
+            }
+            prepared.Add(CreateItem(rule, null, rule.IsClock, rule.ClockTime, rule.IntervalSeconds, rule.RepeatCount));
+        }
+        return prepared.AsReadOnly();
+    }
+
+    public void CommitSchedules(IReadOnlyList<TimerItem> preparedTable) {
+        lock (_syncLock)
+            _scheduleTable = preparedTable;
+    }
+
+    private static TimerItem CreateItem(TimerRule? rule, Action<Post>? action, bool isClock,
+        string? clock, long interval, int count) {
+        if (count != -1 && count <= 0)
+            throw new ArgumentOutOfRangeException(nameof(count), "定时次数必须为正整数或 -1");
+        TimeOnly? parsedClock = null;
+        if (isClock) {
+            if (!TimeOnly.TryParseExact(clock, ["H:mm:ss", "H:mm"], CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var parsed))
+                throw new ArgumentException($"定时时刻无效：{clock}", nameof(clock));
+            parsedClock = parsed;
+        } else if (interval <= 0) {
+            throw new ArgumentOutOfRangeException(nameof(interval), "定时间隔必须大于零");
+        }
+        return new TimerItem(rule, action, parsedClock, interval, count);
+    }
+
+    public void SetTimer(Action<Post> action, long duration, int remindtime = -1) =>
+        AddAction(action, false, null, duration, remindtime);
+
+    public void SetTimer(Action<Post> action, string clock, int remindtime = -1) =>
+        AddAction(action, true, clock, 0, remindtime);
+
+    private void AddAction(Action<Post> action, bool isClock, string? clock, long interval, int count) {
+        ArgumentNullException.ThrowIfNull(action);
+        var item = CreateItem(null, action, isClock, clock, interval, count);
+        lock (_syncLock)
+            _actionTable.Add(item);
+    }
+
+    public ValueTask StartTimer() {
+        lock (_syncLock)
+            _timer ??= new Timer(_ => RunDue(DateTimeOffset.Now), null, 10000, 1000);
+        return ValueTask.CompletedTask;
+    }
+
+    internal void RunDue(DateTimeOffset now) {
+        long timestamp = now.ToUnixTimeSeconds();
+        var clock = new TimeOnly(now.Hour, now.Minute, now.Second);
+        List<TimerItem>? due = null;
+        lock (_syncLock) {
+            foreach (var item in _scheduleTable)
+                Check(item);
+            foreach (var item in _actionTable)
+                Check(item);
+            _actionTable.RemoveAll(item => item.RemainingCount == 0);
+        }
+
+        // 用户代码可能再次注册定时器或重载来源，切勿带锁调用。
+        if (due is null)
+            return;
+        foreach (var item in due) {
+            try {
+                InvokeMethod(item);
+            } catch (Exception ex) {
+                logger.Error(ex, $"定时任务执行失败：{item.Rule?.Method.Name ?? item.Action?.Method.Name}");
             }
         }
-        void InvokeMethod(MethodInfo method) {
-            var service = _serviceManager.GetService(method.DeclaringType);
-            if(service==null) 
+
+        void Check(TimerItem item) {
+            if (item.RemainingCount == 0)
                 return;
-            method.Invoke(service, new object[]{null});
-
-        }
-        void InvokeMethod(Action<Post> action) {
-            action(null);
-        }
-
-        public RumTimer(IServiceManager serviceManager, IRumLogger logger) {
-            _serviceManager = serviceManager;
-            _logger = logger;
-        }
-
-        public void SetTimer(SetTimerAttribute setTimerAttribute) {
-            Timers.Add(setTimerAttribute);
-        }
-
-        public void SetTimer(MethodInfo methodInfo, long duration,int times=-1) {
-            var t = new SetTimerAttribute(duration,times);
-            t.MethodInfo = methodInfo;
-            Timers.Add(t);
-        }
-
-        public void SetTimer(MethodInfo methodInfo, string clock,int times=-1) {
-            var t = new SetTimerAttribute(clock,times);
-            t.MethodInfo= methodInfo;
-            Timers.Add(t);
-        }
-
-        public void SetTimer(Action<Post> action, long duration, int times = -1) {
-            var t = new SetTimerAttribute(action,duration,times);
-            Timers.Add(t);
-        }
-
-        public void SetTimer(Action<Post> action, string clock,int times =-1) {
-            var t = new SetTimerAttribute(action,clock,times);
-            Timers.Add(t);
-        }
-
-        public async ValueTask StartTimer() {
-            await Task.Delay(0);
-            var assemblys = Assembly.GetAssembly(typeof(IExample)).ExportedTypes
-                .ToList();
-            foreach (var assembly in assemblys) {
-                if (assembly.GetCustomAttribute(typeof(MyClassAttribute)) is not MyClassAttribute)
-                    continue;
-                // 获取内部方法
-                var methods = assembly.GetMethods();
-                foreach (var method in methods) {
-                    foreach (var att in method.GetCustomAttributes()) {
-                        if (att is not SetTimerAttribute a)
-                            continue;
-                        try {
-                            if (a.IsMethodInfo) {
-                                a.MethodInfo = method;
-                            }
-                            SetTimer(a);
-                            _logger.Debug("CoreData", "$$$导入定时服务成功");
-                        }
-                        catch (Exception ex) {
-                            _logger.Error(ex, "$$$导入定时服务失败");
-                        }
-                    }
-                }
+            if (item.ParsedClockTime is { } scheduled) {
+                if (clock != scheduled || item.LastRunTimestamp == timestamp)
+                    return;
+            } else if (timestamp - item.LastRunTimestamp < item.IntervalSeconds) {
+                return;
             }
-
-            _timer = new System.Threading.Timer(HandleTimers, null, 10000, 1000);
+            item.LastRunTimestamp = timestamp;
+            if (item.RemainingCount > 0)
+                item.RemainingCount--;
+            (due ??= []).Add(item);
         }
+    }
+
+    private void InvokeMethod(TimerItem item) {
+        var post = new Post();
+        if (item.Rule is not { } rule) {
+            item.Action!(post);
+            return;
+        }
+
+        using var scope = scopeFactory.CreateScope();
+        var service = rule.Activator.Resolve(scope.ServiceProvider, rule.DeclaringType);
+        rule.Method.Invoke(service, rule.Method.GetParameters().Length == 0 ? null : [post]);
+    }
+
+    public void Dispose() {
+        lock (_syncLock)
+            _timer?.Dispose();
     }
 }

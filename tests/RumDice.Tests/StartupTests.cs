@@ -11,6 +11,20 @@ public sealed class StartupTests {
     private const string OfflineConfig = """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""";
 
     [Fact]
+    public void ConflictingSourceFailsDuringHostConstructionBeforeStartup() {
+        using var temp = new TemporaryDirectory();
+        var configPath = Path.Combine(temp.Root, "AppSetting.json");
+        File.WriteAllText(configPath, OfflineConfig);
+        var launch = LaunchConfiguration.Load(configPath, run: false);
+        var bundle = ModuleScanner.Scan("builtin", [typeof(Startup).Assembly]).Bundle;
+        var duplicate = bundle.MessageRuleTable.First(rule => rule.Type == MessageMatchType.Exact);
+        var error = Assert.Throws<InvalidOperationException>(() => Startup.BuildHost(launch, temp.Root,
+            services => services.AddSingleton(new ModuleBundle("conflict", [duplicate], [], [], []))));
+        Assert.Contains("冲突", error.Message);
+        Assert.Contains(duplicate.Method.Name, error.Message);
+    }
+
+    [Fact]
     public async Task DefaultAndExplicitPathsUseTheSelectedFileAndReleaseIt() {
         using var temp = new TemporaryDirectory();
         string application = Directory.CreateDirectory(Path.Combine(temp.Root, "程序 and output")).FullName;
@@ -132,6 +146,7 @@ public sealed class StartupTests {
             }
         }));
         var calls = new List<string>();
+        var timerCalls = new List<string>();
         // The real connectors resolve the pipeline before contacting their platforms.
         IServiceProvider BeforeConnection(string platform) => InterfaceStub.Create<IServiceProvider>((method, args) => {
             Assert.Equal(nameof(IServiceProvider.GetService), method.Name);
@@ -157,9 +172,20 @@ public sealed class StartupTests {
                         Assert.Equal(0, args![0]);
                         return ValueTask.CompletedTask;
                     }));
-                    services.AddSingleton(InterfaceStub.Create<IRumTimer>((method, _) => {
-                        Assert.Equal(nameof(IRumTimer.StartTimer), method.Name);
-                        return ValueTask.CompletedTask;
+                    services.AddSingleton(InterfaceStub.Create<IRumTimer>((method, args) => {
+                        timerCalls.Add(method.Name);
+                        switch (method.Name) {
+                            case nameof(IRumTimer.PrepareSchedules):
+                                Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<TimerRule>>(args![0]));
+                                return Array.Empty<TimerItem>();
+                            case nameof(IRumTimer.CommitSchedules):
+                                Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<TimerItem>>(args![0]));
+                                return null;
+                            case nameof(IRumTimer.StartTimer):
+                                return ValueTask.CompletedTask;
+                            default:
+                                throw new InvalidOperationException(method.Name);
+                        }
                     }));
                 });
                 await host.StartAsync();
@@ -172,6 +198,8 @@ public sealed class StartupTests {
             ThreadPool.SetMinThreads(minWorkers, minIo);
         }
 
+        Assert.Equal([nameof(IRumTimer.PrepareSchedules), nameof(IRumTimer.CommitSchedules),
+            nameof(IRumTimer.StartTimer)], timerCalls);
         Assert.Equal(qqEnabled, calls.Contains("QQ"));
         Assert.Equal(kookEnabled, calls.Contains("KOOK"));
         Assert.Equal((qqEnabled ? 1 : 0) + (kookEnabled ? 1 : 0), calls.Count);

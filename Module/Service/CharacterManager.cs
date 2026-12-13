@@ -10,7 +10,9 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace RumDice.Module {
-    public class CharacterManager : ICharacterManager {
+    [RumModule]
+    [ChatScope(ChatScope.Group)]
+    public class CharacterManager {
 
         private string moduleName = "CharacterManager";
         private Character? character;
@@ -36,6 +38,7 @@ namespace RumDice.Module {
             _returnWordStore = returnWordStore;
         }
 
+        [ExactMatch(".CharacterList")]
         public string ShowCharacterList(Post post) {
             if (!_dataCenter.TryReadFile<CharacterList>("Character/CharacterList.json", out var c) || c is null)
                 return "角色列表出错了！";
@@ -50,6 +53,7 @@ namespace RumDice.Module {
             return _msgTool.GenerateMsg(string.Format(local, "ShowCharacterList"), new List<string> { res });
         }
 
+        [KeyWordMatch(".CharacterChange", Mode = MatchMode.Suffix)]
         public string CharacterChange(Post post) {
             ReturnWordTable newRes = new ReturnWordTable();
             const string characterListPath = "Character/CharacterList.json";
@@ -82,6 +86,7 @@ namespace RumDice.Module {
             return _msgTool.GenerateMsg(string.Format(local, "CharacterChange"), new List<string>());
         }
 
+        [EventListener(AllType.Start)]
         public void Initialize(Post post) {
             const string characterListPath = "Character/CharacterList.json";
             string? KtoV = "";
