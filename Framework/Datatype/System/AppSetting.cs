@@ -5,7 +5,6 @@ using System.Text;
 using System.Threading.Tasks;
 
 namespace RumDice.Framework {
-    [MyStruct]
     public class AppSetting {
         public ServerConfig ServerConfig { get; set; } = new();
         public UserConfig UserConfig { get; set; }=new();

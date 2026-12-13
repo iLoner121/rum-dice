@@ -26,7 +26,7 @@ namespace RumDice.Core {
         int _sendWakeDuration;
 
         readonly RuntimeEnv _env;
-        readonly IEventManager _eventManager;
+        readonly EventManager _eventManager;
         readonly QQClientConnector _qqConnector;
         readonly KookClientConnector _kookConnector;
         readonly IRumLogger _logger;
@@ -36,13 +36,17 @@ namespace RumDice.Core {
         Random random = new Random();
 
 
-        public MsgPipeline(RuntimeEnv env, IEventManager eventManager, QQClientConnector qqConnector, IRumLogger logger, KookClientConnector kookConnector) {
+        public MsgPipeline(
+            RuntimeEnv env,
+            EventManager eventManager,
+            QQClientConnector qqConnector,
+            IRumLogger logger,
+            KookClientConnector kookConnector) {
             _env = env;
             _eventManager = eventManager;
             _qqConnector = qqConnector;
             _logger = logger;
             _kookConnector = kookConnector;
-            
         }
 
 
@@ -70,23 +74,23 @@ namespace RumDice.Core {
                 if (ThreadPool.ThreadCount > _env.Setting.UserConfig.MaxThreadCount) {
                     Task.Delay(100).Wait();
                 }
-                // 转发消息
+                // 同步出队，触发事件后继续分发，不等待监听器完成。
                 switch (item.type) {
                     case AllType.PrivateMsg:
-                        _eventManager.HandleEvent(AllType.PrivateMsg,item.post);
-                        _eventManager.HandleEvent(AllType.Msg, item.post);
-                        _eventManager.HandleEvent(AllType.Post, item.post);
+                        _ = _eventManager.HandleEvent(AllType.PrivateMsg, item.post);
+                        _ = _eventManager.HandleEvent(AllType.Msg, item.post);
+                        _ = _eventManager.HandleEvent(AllType.Post, item.post);
                         _eventManager.HandlePrivateMessage(item.post);
                         break;
                     case AllType.GroupMsg:
-                        _eventManager.HandleEvent(AllType.GroupMsg, item.post);
-                        _eventManager.HandleEvent(AllType.Msg, item.post);
-                        _eventManager.HandleEvent(AllType.Post, item.post);
+                        _ = _eventManager.HandleEvent(AllType.GroupMsg, item.post);
+                        _ = _eventManager.HandleEvent(AllType.Msg, item.post);
+                        _ = _eventManager.HandleEvent(AllType.Post, item.post);
                         _eventManager.HandleGroupMessage(item.post);
                         break;
                     default:
-                        _eventManager.HandleEvent(AllType.Post,item.post);
-                        _eventManager.HandleEvent(item.type, item.post);
+                        _ = _eventManager.HandleEvent(AllType.Post, item.post);
+                        _ = _eventManager.HandleEvent(item.type, item.post);
                         break;
                 }
             }

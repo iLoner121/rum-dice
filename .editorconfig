@@ -17,3 +17,10 @@ csharp_new_line_before_catch = false
 csharp_new_line_before_finally = false
 csharp_new_line_before_members_in_object_initializers = true
 csharp_new_line_before_members_in_anonymous_types = true
+
+# 多行调用链从首个链式方法前换行，同级的点号对齐。
+# 参数或 lambda 内的嵌套调用链再缩进一级，短链可以保持单行。
+# 以下换行选项适用于 Rider / ReSharper。
+resharper_csharp_wrap_chained_method_calls = chop_if_long
+resharper_csharp_wrap_before_first_method_call = true
+resharper_csharp_wrap_after_dot_in_method_calls = false

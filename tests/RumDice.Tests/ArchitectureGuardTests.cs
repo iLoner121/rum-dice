@@ -33,7 +33,7 @@ public sealed class ArchitectureGuardTests {
     public void FourLayerNamespaceDependenciesObeyStrictUnidirectionalBoundaryAndExplicitAllowList() {
         string codeRoot = FindCodeRoot();
         var usingCore = new Regex(@"^\s*using\s+RumDice\.Core\b", RegexOptions.Multiline);
-        var usingModule = new Regex(@"^\s*using\s+RumDice\.Module\b", RegexOptions.Multiline);
+        var usingModule = new Regex(@"\bRumDice\.Module\b|\bIExample\b");
 
         // Framework -> Core: ONLY ClientCPanel.cs is allowed (transitional, slated for deletion in T33).
         var frameworkUsingCore = EnumerateProductionSourceFiles(codeRoot, "Framework")
@@ -42,22 +42,19 @@ public sealed class ArchitectureGuardTests {
             .ToList();
         Assert.Equal(["Framework/Service/ClientCPanel.cs"], frameworkUsingCore);
 
-        // Framework -> Module: ONLY ServiceManager.cs & RumTimer.cs (transitional, slated for T13).
+        // Framework 和 Core 均不允许反向依赖业务模块。
         var frameworkUsingModule = EnumerateProductionSourceFiles(codeRoot, "Framework")
             .Where(f => usingModule.IsMatch(f.Content))
             .Select(f => f.RelativePath)
             .ToList();
-        Assert.Equal(
-            ["Framework/Service/RumTimer.cs", "Framework/Service/ServiceManager.cs"],
-            frameworkUsingModule);
+        Assert.Empty(frameworkUsingModule);
 
-        // Core (excluding Startup) -> Module: ONLY MatchCenter.cs (transitional typeof(IExample), slated for T13).
         var coreUsingModule = EnumerateProductionSourceFiles(codeRoot, "Core")
             .Where(f => !f.RelativePath.StartsWith("Core/Startup/", StringComparison.Ordinal))
             .Where(f => usingModule.IsMatch(f.Content))
             .Select(f => f.RelativePath)
             .ToList();
-        Assert.Equal(["Core/Service/MatchCenter.cs"], coreUsingModule);
+        Assert.Empty(coreUsingModule);
 
         // Module -> Core: ZERO allowed.
         var moduleUsingCore = EnumerateProductionSourceFiles(codeRoot, "Module")
@@ -93,12 +90,12 @@ public sealed class ArchitectureGuardTests {
             .ToList();
         Assert.Empty(directNewMsgTool);
 
-        // IMsgTool must not be tagged with [MyClass] as a user business module.
-        Assert.Null(typeof(IMsgTool).GetCustomAttribute<MyClassAttribute>());
+        // MsgTool must not be tagged with [RumModule] as a user business module.
+        Assert.Null(typeof(MsgTool).GetCustomAttribute<RumModuleAttribute>());
     }
 
     [Fact]
-    public async Task HostDiContainerResolvesRuntimeEnvCoreServicesAndBuiltInModulesViaConstructorInjection() {
+    public void HostDiContainerResolvesRuntimeEnvCoreServicesAndBuiltInModulesViaConstructorInjection() {
         using var temp = new TemporaryDirectory();
         string configPath = Path.Combine(temp.Root, "AppSetting.json");
         File.WriteAllText(configPath, """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""");
@@ -119,17 +116,23 @@ public sealed class ArchitectureGuardTests {
         Assert.NotNull(host.Services.GetRequiredService<ReturnWordStore>());
         Assert.NotNull(host.Services.GetRequiredService<IMsgTool>());
         Assert.NotNull(host.Services.GetRequiredService<MatchCenter>());
-        Assert.NotNull(host.Services.GetRequiredService<IEventManager>());
         Assert.NotNull(host.Services.GetRequiredService<IMsgPipeline>());
         Assert.NotNull(host.Services.GetRequiredService<IRumTimer>());
         Assert.NotNull(host.Services.GetRequiredService<IClientCPanel>());
 
-        var serviceManager = host.Services.GetRequiredService<IServiceManager>();
-        await serviceManager.Initialize();
+        var eventManager = Assert.Single(host.Services.GetServices<EventManager>());
+        using var scope = host.Services.CreateScope();
+        Assert.Same(eventManager, scope.ServiceProvider.GetRequiredService<EventManager>());
 
-        Assert.IsType<DeckManager>(serviceManager.GetService(typeof(IDeckManager)));
-        Assert.IsType<CharacterManager>(serviceManager.GetService(typeof(ICharacterManager)));
-        Assert.IsType<Example>(serviceManager.GetService(typeof(IExample)));
+        var manager = host.Services.GetRequiredService<ModuleManager>();
+        Assert.Equal(["builtin"], manager.LoadedSourceTable);
+        Assert.Equal(3, host.Services.GetRequiredService<ScanStats>().ModuleCount);
+        Assert.NotNull(host.Services.GetRequiredService<DeckManager>());
+        Assert.NotNull(host.Services.GetRequiredService<CharacterManager>());
+        Assert.NotNull(host.Services.GetRequiredService<Example>());
+        Assert.True(host.Services.GetRequiredService<MatchCenter>().TryMatchMessage("。Echo hi", out var result));
+        Assert.Equal(nameof(Example.TestEcho), result.Rule.Method.Name);
+        Assert.Equal("很高兴程序运行一切正常", host.Services.GetRequiredService<IClientCPanel>().UseMyService("{ECHOTEST}"));
     }
 
     [Fact]

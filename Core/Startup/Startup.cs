@@ -72,8 +72,8 @@ public class Startup {
     }
 
     internal static IHost BuildHost(LaunchConfiguration config, string applicationDirectory,
-        Action<IServiceCollection>? configure = null) =>
-        new HostBuilder()
+        Action<IServiceCollection>? configure = null) {
+        var host = new HostBuilder()
             .UseContentRoot(applicationDirectory)
             .UseConsoleLifetime()
             .ConfigureLogging(logging => logging.ClearProviders())
@@ -84,8 +84,9 @@ public class Startup {
                 services.AddSingleton<ReturnWordStore>();
                 services.AddSingleton<IMsgTool, MsgTool>();
                 services.AddSingleton<MatchCenter>();
-                services.AddSingleton<IEventManager, EventManager>();
-                services.AddSingleton<IServiceManager, ServiceManager>();
+                services.AddSingleton<EventManager>();
+                services.AddSingleton<ModuleManager>();
+                services.AddRumModules([typeof(Startup).Assembly]);
                 services.AddSingleton<QQClientConnector>();
                 services.AddSingleton<KookClientConnector>();
                 services.AddSingleton<IMsgPipeline, MsgPipeline>();
@@ -95,6 +96,16 @@ public class Startup {
                 configure?.Invoke(services);
             })
             .Build();
+        try {
+            var modules = host.Services.GetRequiredService<ModuleManager>();
+            foreach (var bundle in host.Services.GetServices<ModuleBundle>())
+                modules.Load(bundle);
+            return host;
+        } catch {
+            host.Dispose();
+            throw;
+        }
+    }
 
     private static bool TryGetConfigPath(string[] args, string applicationDirectory, out string configPath) {
         configPath = Path.Combine(applicationDirectory, "AppSetting.json");
