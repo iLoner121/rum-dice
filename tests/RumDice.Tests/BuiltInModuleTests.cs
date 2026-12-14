@@ -56,7 +56,7 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
     public async Task InitializeAsync() {
         await _host.Services.GetRequiredService<DataCenter>().ScanAll();
         await _replies.LoadAsync([]);
-        await _events.HandleEvent(AllType.Start, new Post());
+        await _events.HandleEvent(AllType.Start);
     }
 
     public Task DisposeAsync() {
@@ -66,14 +66,14 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
     }
 
     private async Task SendPrivateAsync(string text) {
-        _events.HandlePrivateMessage(new PrivateMsg {
+        await _events.HandlePrivateMessage(new PrivateMsg {
             MsgType = MsgType.Private, BotType = BotType.QQbot, UserID = 10001, Msg = text
         });
         await _sender.DrainOnceAsync(applyDelay: false);
     }
 
     private async Task SendGroupAsync(string text) {
-        _events.HandleGroupMessage(new GroupMsg {
+        await _events.HandleGroupMessage(new GroupMsg {
             MsgType = MsgType.Group, BotType = BotType.QQbot, GroupID = 20002, Msg = text
         });
         await _sender.DrainOnceAsync(applyDelay: false);

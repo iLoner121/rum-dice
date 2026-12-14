@@ -38,6 +38,7 @@ namespace RumDice.Module {
             _returnWordStore = returnWordStore;
         }
 
+        /// <summary>列出当前可用角色。</summary>
         [ExactMatch(".CharacterList")]
         public string ShowCharacterList(Post post) {
             if (!_dataCenter.TryReadFile<CharacterList>("Character/CharacterList.json", out var c) || c is null)
@@ -53,6 +54,7 @@ namespace RumDice.Module {
             return _msgTool.GenerateMsg(string.Format(local, "ShowCharacterList"), new List<string> { res });
         }
 
+        /// <summary>按命令前的角色名切换回复词条。</summary>
         [KeyWordMatch(".CharacterChange", Mode = MatchMode.Suffix)]
         public string CharacterChange(Post post) {
             ReturnWordTable newRes = new ReturnWordTable();
@@ -86,8 +88,9 @@ namespace RumDice.Module {
             return _msgTool.GenerateMsg(string.Format(local, "CharacterChange"), new List<string>());
         }
 
+        /// <summary>启动时汇总角色配置并加载默认角色的回复。</summary>
         [EventListener(AllType.Start)]
-        public void Initialize(Post post) {
+        public void Initialize() {
             const string characterListPath = "Character/CharacterList.json";
             string? KtoV = "";
 
@@ -101,7 +104,7 @@ namespace RumDice.Module {
                     characterList.table.Add(character.name, new Character());
                     characterList.table[character.name].name = character.name;
                 }
-                // 后覆盖
+                // 同一角色的同名回复以后读到的内容为准。
                 foreach (var j in character.table) {
                     if (_returnWordStore.TryResolveCommandKey(j.Key, out var resolvedKey)) {
                         KtoV = resolvedKey;

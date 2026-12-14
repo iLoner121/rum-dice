@@ -14,6 +14,7 @@ public class Initializer(
     IRumLogger logger,
     EventManager eventManager,
     IRumTimer rumTimer) : IHostedService {
+    /// <summary>加载本地数据，完成模块初始化后再启动平台客户端。</summary>
     public async Task StartAsync(CancellationToken token) {
         var settings = env.Setting;
         logger.Info("Initializer", "启动开始");
@@ -31,7 +32,8 @@ public class Initializer(
         int maxThreads = settings.UserConfig.MaxThreadCount + 10;
         ThreadPool.SetMaxThreads(maxThreads, maxThreads);
 
-        await eventManager.HandleEvent(AllType.Start, new Post());
+        // 等启动监听器完成后，定时任务才能使用初始化结果。
+        await eventManager.HandleEvent(AllType.Start, cancellationToken: token);
         await rumTimer.StartTimer();
 
         logger.Info("Initializer", "初始化已完成，3秒后开始启动服务");
@@ -49,6 +51,7 @@ public class Initializer(
         messageSender.Start();
     }
 
+    /// <summary>停止收发队列的定时处理。</summary>
     public Task StopAsync(CancellationToken token) {
         messageReceiver.Stop();
         messageSender.Stop();

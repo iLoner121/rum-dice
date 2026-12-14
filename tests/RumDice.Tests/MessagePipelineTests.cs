@@ -127,6 +127,8 @@ public sealed class MessagePipelineTests : IDisposable {
             await sender.SendOperationAsync(new RecallMsgSend(1), cancelled));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await sender.SendMessageAsync(new OneBotSend(), cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await sender.SendOperationAsync([new RecallMsgSend(3), new RecallMsgSend(4)], cancelled));
         await sender.SendOperationAsync(new RecallMsgSend(2));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await sender.DrainOnceAsync(applyDelay: false, cancelled));
