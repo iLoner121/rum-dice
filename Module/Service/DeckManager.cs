@@ -27,7 +27,7 @@ namespace RumDice.Module {
             _msgTool = msgTool;
         }
 
-        // 有权重的抽牌
+        // 按牌面标注的权重抽取一张牌。
         string DrawWithWeight(List<string> list) {
             List<int> weight = new();
             List<string> cards = new();
@@ -66,7 +66,7 @@ namespace RumDice.Module {
             return null;
         }
 
-        // 回复接口牌堆列表
+        /// <summary>列出公开牌堆，跳过以下划线开头的牌堆。</summary>
         [ExactMatch("deck", "牌堆")]
         [KeyWordMatch("decklist", "显示牌堆", Mode = MatchMode.Contains, WholeWord = true)]
         public string DeckList(Post post) {
@@ -87,7 +87,7 @@ namespace RumDice.Module {
             return _msgTool.GenerateMsg("RumDice.Module.IDeckManager.DeckList", pl);
         }
 
-        // 回复接口抽卡
+        /// <summary>解析抽卡命令，生成交给内置服务展开的表达式。</summary>
         [CommandMatch("draw", AllowBare = true)]
         public string DrawCard(Post post) {
             var msg = _msgTool.GetTextMsg(post);
@@ -108,7 +108,7 @@ namespace RumDice.Module {
             return _msgTool.GenerateMsg("RumDice.Module.IDeckManager.DrawCard", new List<string> { res });
         }
 
-        // 内置服务抽卡
+        /// <summary>按表达式中的牌堆名抽牌，返回牌面文本。</summary>
         [InnerService("draw:")]
         public string DrawCard(string command) {
             if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
@@ -130,9 +130,9 @@ namespace RumDice.Module {
         }
 
 
-        // 牌组功能初始化
+        /// <summary>启动时将各牌堆合并到汇总牌堆，同名牌堆去重。</summary>
         [EventListener(AllType.Start)]
-        public void Initialize(Post post) {
+        public void Initialize() {
             // 牌堆地址默认值
             const string allDeckPath = "Deck/AllDeck.json";
 
@@ -170,7 +170,7 @@ namespace RumDice.Module {
             deck = null;
         }
 
-        // 在系统启动的时候调用
+        /// <summary>将同名牌堆合并去重，其余牌堆直接加入。</summary>
         public void MergeDeck(object obj) {
             if (obj is not Dictionary<string,List<string>> d)
                 return;

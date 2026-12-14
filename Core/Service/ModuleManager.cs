@@ -2,6 +2,7 @@ using RumDice.Framework;
 
 namespace RumDice.Core;
 
+/// <summary>按来源管理模块及其匹配、监听和定时规则。</summary>
 public sealed class ModuleManager(
     MatchCenter matchCenter,
     EventManager eventManager,
@@ -16,12 +17,15 @@ public sealed class ModuleManager(
         }
     }
 
+    /// <summary>加载新来源，拒绝重复注册。</summary>
     public void Load(ModuleBundle bundle, IModuleActivator? activator = null) =>
         Register(bundle, activator, reload: false);
 
+    /// <summary>替换已有来源，保留注册顺序，默认沿用原激活器。</summary>
     public void Reload(ModuleBundle bundle, IModuleActivator? activator = null) =>
         Register(bundle, activator, reload: true);
 
+    /// <summary>移除来源及其规则，来源不存在时返回 false。</summary>
     public bool Unload(string sourceId) {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
         lock (_syncLock) {
@@ -35,6 +39,7 @@ public sealed class ModuleManager(
         }
     }
 
+    // 在来源表副本中准备变更，只编译本次传入的模块。
     private void Register(ModuleBundle bundle, IModuleActivator? activator, bool reload) {
         ArgumentException.ThrowIfNullOrWhiteSpace(bundle.SourceId);
         lock (_syncLock) {
@@ -43,26 +48,21 @@ public sealed class ModuleManager(
             if (reload != exists)
                 throw new InvalidOperationException(exists ? $"模块来源已加载：{id}" : $"模块来源未加载：{id}");
 
-            // 固定来源、激活器与规则集合。保留已有来源的注册次序，隔离调用方的可变列表。
             activator ??= previous?.Activator ?? DIModuleActivator.Default;
-            var bound = new ModuleBundle(id,
-                bundle.MessageRuleTable.Select(r => r with { SourceId = id, Activator = activator }).ToArray(),
-                bundle.InnerServiceTable.Select(r => r with { SourceId = id, Activator = activator }).ToArray(),
-                bundle.EventTable.Select(r => r with { SourceId = id, Activator = activator }).ToArray(),
-                bundle.TimerTable.Select(r => r with { SourceId = id, Activator = activator }).ToArray());
             var staging = new OrderedDictionary<string, ModuleSource>(_sourceTable, StringComparer.Ordinal) {
-                [id] = new(id, bound, activator)
+                [id] = ModuleSource.Prepare(bundle, activator)
             };
             Publish(staging);
         }
     }
 
+    // 汇总所有来源，检查跨来源的规则冲突。
     private void Publish(OrderedDictionary<string, ModuleSource> staging) {
         var nextIndex = matchCenter.Prepare(staging.Values);
         var nextListeners = eventManager.PrepareListeners(staging.Values);
         var nextSchedules = rumTimer.PrepareSchedules(staging.Values.SelectMany(s => s.Bundle.TimerTable).ToArray());
 
-        // 所有可能失败的校验和索引构造均在发布前完成。
+        // 三份数据都准备成功后再替换，校验失败时继续使用旧规则。
         rumTimer.CommitSchedules(nextSchedules);
         eventManager.CommitListeners(nextListeners);
         matchCenter.Commit(nextIndex);

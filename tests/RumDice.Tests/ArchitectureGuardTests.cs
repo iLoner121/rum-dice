@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -62,6 +64,31 @@ public sealed class ArchitectureGuardTests {
             .Select(f => f.RelativePath)
             .ToList();
         Assert.Empty(moduleUsingCore);
+    }
+
+    [Fact]
+    public void InvocationLayerDoesNotInterpretRoutingEnums() {
+        var routing = new Regex(@"\b(ChatScope|AllType)\b");
+        var violations = EnumerateProductionSourceFiles(FindCodeRoot(), "Framework/Invocation")
+            .Where(file => routing.IsMatch(file.Content))
+            .Select(file => file.RelativePath);
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void ProductionAssemblyDoesNotCallReflectionInvoke() {
+        // 检查编译产物的成员引用，避免漏掉别名或误判委托的 Invoke。
+        using var stream = File.OpenRead(typeof(RuntimeEnv).Assembly.Location);
+        using var assembly = new PEReader(stream);
+        var metadata = assembly.GetMetadataReader();
+        foreach (var handle in metadata.MemberReferences) {
+            var member = metadata.GetMemberReference(handle);
+            if (member.Parent.Kind != HandleKind.TypeReference || metadata.GetString(member.Name) != "Invoke")
+                continue;
+            var type = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
+            if (metadata.GetString(type.Namespace) == "System.Reflection")
+                Assert.DoesNotContain(metadata.GetString(type.Name), new[] { "MethodBase", "MethodInfo" });
+        }
     }
 
     [Fact]

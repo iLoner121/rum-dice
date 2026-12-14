@@ -37,6 +37,25 @@ public sealed class DynamicModuleTests {
         public void Tick() => Calls.Add("Tick");
     }
 
+    public abstract class StaticPluginBase {
+        [ExactMatch("static")]
+        public static void Invalid() { }
+    }
+
+    [Fact]
+    public void ScannerCollectsStaticDeclarationsAndHostRejectsThemBeforeStartup() {
+        var assembly = BuildPlugin(typeof(StaticPluginBase));
+        var bundle = ModuleScanner.Scan("static-plugin", [assembly]).Bundle;
+        Assert.True(Assert.Single(bundle.MessageRuleTable).Method.IsStatic);
+        using var temp = new TemporaryDirectory();
+        string config = Path.Combine(temp.Root, "AppSetting.json");
+        File.WriteAllText(config, """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""");
+        var launch = LaunchConfiguration.Load(config, run: false);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Startup.BuildHost(launch, temp.Root, services => services.AddSingleton(bundle)));
+        Assert.Contains("static-plugin / Plugin.Invalid", error.Message);
+    }
+
     public abstract class InvalidPluginBase {
         [CommandMatch(null)]
         [CommandMatch("ok", " ")]
@@ -117,7 +136,7 @@ public sealed class DynamicModuleTests {
         Assert.Equal("PLUG", result.MatchedText);
         var instance = Assert.IsAssignableFrom<PluginBase>(services.GetRequiredService(type));
         var events = services.GetRequiredService<EventManager>();
-        events.HandleGroupMessage(new GroupMsg { Msg = "plugin" });
+        await events.HandleGroupMessage(new GroupMsg { Msg = "plugin" });
         await events.HandleEvent(AllType.Honor, new Post());
         Assert.Equal(["Alpha", "Alpha", "Zulu"], instance.Calls);
 

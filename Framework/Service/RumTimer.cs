@@ -10,9 +10,11 @@ public sealed class RumTimer(
     private IReadOnlyList<TimerItem> _scheduleTable = Array.Empty<TimerItem>();
     private readonly List<TimerItem> _actionTable = [];
     private Timer? _timer;
+    private CancellationTokenSource? _timerCancellation;
 
+    /// <summary>准备模块定时任务，保留未重载来源的触发记录。</summary>
     public IReadOnlyList<TimerItem> PrepareSchedules(IReadOnlyList<TimerRule> ruleTable) {
-        // 未替换的来源沿用同一条规则对象，保留上次触发时间和剩余次数（含已耗尽的任务）。
+        // 按规则引用复用计次状态，避免已耗尽的任务重新触发。
         var current = new Dictionary<TimerRule, TimerItem>(ReferenceEqualityComparer.Instance);
         lock (_syncLock) {
             foreach (var item in _scheduleTable)
@@ -21,8 +23,6 @@ public sealed class RumTimer(
 
         var prepared = new List<TimerItem>(ruleTable.Count);
         foreach (var rule in ruleTable) {
-            if (rule.Method is null || rule.DeclaringType is null)
-                throw new InvalidOperationException($"{rule.SourceId} 的定时任务缺少处理方法或模块类型");
             if (current.TryGetValue(rule, out var item)) {
                 prepared.Add(item);
                 continue;
@@ -32,11 +32,13 @@ public sealed class RumTimer(
         return prepared.AsReadOnly();
     }
 
+    /// <summary>替换模块定时任务，保留手动注册的回调。</summary>
     public void CommitSchedules(IReadOnlyList<TimerItem> preparedTable) {
         lock (_syncLock)
             _scheduleTable = preparedTable;
     }
 
+    // 校验次数和时间设置，提前解析固定时刻。
     private static TimerItem CreateItem(TimerRule? rule, Action<Post>? action, bool isClock,
         string? clock, long interval, int count) {
         if (count != -1 && count <= 0)
@@ -53,12 +55,15 @@ public sealed class RumTimer(
         return new TimerItem(rule, action, parsedClock, interval, count);
     }
 
+    /// <summary>按秒设置回调间隔，次数为 -1 时不限次数。</summary>
     public void SetTimer(Action<Post> action, long duration, int remindtime = -1) =>
         AddAction(action, false, null, duration, remindtime);
 
+    /// <summary>在每天指定的本地时刻触发回调。</summary>
     public void SetTimer(Action<Post> action, string clock, int remindtime = -1) =>
         AddAction(action, true, clock, 0, remindtime);
 
+    // 单独保存手动回调，使其不受模块卸载影响。
     private void AddAction(Action<Post> action, bool isClock, string? clock, long interval, int count) {
         ArgumentNullException.ThrowIfNull(action);
         var item = CreateItem(null, action, isClock, clock, interval, count);
@@ -66,13 +71,35 @@ public sealed class RumTimer(
             _actionTable.Add(item);
     }
 
+    /// <summary>启动定时检查，重复调用不会创建新定时器。</summary>
     public ValueTask StartTimer() {
-        lock (_syncLock)
-            _timer ??= new Timer(_ => RunDue(DateTimeOffset.Now), null, 10000, 1000);
+        lock (_syncLock) {
+            if (_timer is not null)
+                return ValueTask.CompletedTask;
+            _timerCancellation = new CancellationTokenSource();
+            var token = _timerCancellation.Token;
+            _timer = new Timer(state => _ = RunDueFromTimerAsync(DateTimeOffset.Now, token), null, 10000, 1000);
+        }
         return ValueTask.CompletedTask;
     }
 
-    internal void RunDue(DateTimeOffset now) {
+    // 记录后台调度异常，正常停机时忽略取消。
+    private async Task RunDueFromTimerAsync(DateTimeOffset now, CancellationToken token) {
+        try {
+            await RunDueAsync(now, token);
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            // 定时器已停止。
+        } catch (Exception ex) {
+            logger.Error(ex, "定时任务调度失败");
+        }
+    }
+
+    /// <summary>同步等待本轮到期任务完成。</summary>
+    internal void RunDue(DateTimeOffset now) => RunDueAsync(now).AsTask().GetAwaiter().GetResult();
+
+    /// <summary>在锁内选出到期任务并计次，再逐个等待执行。</summary>
+    internal async ValueTask RunDueAsync(DateTimeOffset now, CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
         long timestamp = now.ToUnixTimeSeconds();
         var clock = new TimeOnly(now.Hour, now.Minute, now.Second);
         List<TimerItem>? due = null;
@@ -84,17 +111,22 @@ public sealed class RumTimer(
             _actionTable.RemoveAll(item => item.RemainingCount == 0);
         }
 
-        // 用户代码可能再次注册定时器或重载来源，切勿带锁调用。
+        // 回调可能注册新任务或重载模块，须在锁外执行。
         if (due is null)
             return;
         foreach (var item in due) {
+            cancellationToken.ThrowIfCancellationRequested();
             try {
-                InvokeMethod(item);
+                await InvokeItemAsync(item, cancellationToken);
+            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                throw;
             } catch (Exception ex) {
-                logger.Error(ex, $"定时任务执行失败：{item.Rule?.Method.Name ?? item.Action?.Method.Name}");
+                var target = item.Handler?.ToString() ?? $"{item.Action!.Method.DeclaringType?.FullName}.{item.Action.Method.Name}";
+                logger.Error(ex, $"定时任务执行失败：{target}");
             }
         }
 
+        // 固定时刻防止同秒重复触发，间隔任务按上次触发时间判断。
         void Check(TimerItem item) {
             if (item.RemainingCount == 0)
                 return;
@@ -111,20 +143,28 @@ public sealed class RumTimer(
         }
     }
 
-    private void InvokeMethod(TimerItem item) {
-        var post = new Post();
-        if (item.Rule is not { } rule) {
-            item.Action!(post);
+    // 直接执行手动回调，模块方法则在独立作用域内调用。
+    private async ValueTask InvokeItemAsync(TimerItem item, CancellationToken token) {
+        if (item.Handler is not { } handler) {
+            item.Action!(new Post());
             return;
         }
 
-        using var scope = scopeFactory.CreateScope();
-        var service = rule.Activator.Resolve(scope.ServiceProvider, rule.DeclaringType);
-        rule.Method.Invoke(service, rule.Method.GetParameters().Length == 0 ? null : [post]);
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var service = handler.Resolve(scope);
+        await handler.Invoker(service, null, token);
     }
 
+    /// <summary>停止定时检查并向执行中的任务发出取消请求。</summary>
     public void Dispose() {
-        lock (_syncLock)
+        CancellationTokenSource? cancellation;
+        lock (_syncLock) {
             _timer?.Dispose();
+            _timer = null;
+            cancellation = _timerCancellation;
+            _timerCancellation = null;
+        }
+        cancellation?.Cancel();
+        cancellation?.Dispose();
     }
 }

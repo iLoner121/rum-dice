@@ -25,49 +25,38 @@ namespace RumDice.Module {
             _msgTool = msgTool;
         }
 
-        /// <summary>
-        /// 实例服务Echo
-        /// </summary>
-        /// <param name="post">必须声明为Post类型的参数</param>
-        /// <returns>可以返回void, string, Send, List\<Send\>作为发信内容</returns>
+        /// <summary>提取 echo 命令后的文本，按模板生成回复。</summary>
+        /// <param name="post">触发命令的消息，也可直接声明为 BaseMsg。</param>
         [CommandMatch("echo", AllowBare = true)]
         public Send TestEcho(Post post) {
-            // 用显式将post转换为各种Message格式（详见文档内的各种内置格式的说明）
+            // 命令由消息触发，传入的 Post 一定是 BaseMsg。
             var baseMessage = (BaseMsg)post;
 
-            // 利用注入的 IMsgTool 处理信息
             string echo = _msgTool.GetMsgWithoutPrefix(post, "echo");
 
-            /*
-             *使用MessageTool的GenerateMessage方法生成消息
-             *这种方式可以让你能够便捷的在json文件中自定义回复语句的内容
-             *当然你也可以绕过这一步，直接返回自己想要的字符串
-             *但是我十分建议你用我提供这个方法
-            */
+            // 回复内容由词条模板配置，也可以直接返回文本。
             echo = _msgTool.GenerateMsg("RumDice.Module.IExample.TestEcho", new List<string> { echo });
 
-
-            // 通过构造函数注入的 DataCenter 与 RuntimeEnv 读取配置和资源
+            // 分别示范固定路径和配置路径两种读取方式。
             var returnWords = _dataCenter.ReadFile<ReturnWordTable>("System/Text/ReturnWordTable.json")!;
             returnWords = _dataCenter.ReadFile<ReturnWordTable>(_env.Setting.FileConfig.ReturnWordTable)!;
 
-
-            // 通过构造函数注入的 IRumLogger 记录日志
             string word = returnWords.table["RumDice.Module.IExample.TestEcho"]["default"];
             _logger.Debug("echo", $"echo测试程序默认的返回词是：{word}");
 
-            // MessageTool可以根据post的类型自动制作相应的回复包（群聊/私聊）
+            // 根据原消息确定群聊或私聊目标。
             Send send = _msgTool.MakeSend(echo, post);
 
-            // 返回消息
             return send;
         }
 
+        /// <summary>前缀命中后仅输出到控制台。</summary>
         [KeyWordMatch(".prefixt", Mode = MatchMode.Prefix)]
         public void TestKeyWord1(Post post) {
             Console.WriteLine("testkeyword1已被触发");
         }
 
+        /// <summary>用更高优先级处理与短前缀重叠的消息。</summary>
         [KeyWordMatch(".prefixtest", Mode = MatchMode.Prefix)]
         [Priority(1)]
         public Send TestKeyWord2(Post post) {
@@ -76,15 +65,15 @@ namespace RumDice.Module {
             return send;
         }
 
+        /// <summary>演示通过列表返回一批回复。</summary>
         [ExactMatch("replytest")]
         public List<Send> TestKeyWord3(Post post) {
-            //Send send = new Send();
-            // send.GroupID=11111111111;
             var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord3的参数" });
             var sends = _msgTool.MakeSend(new List<string> { msg }, post);
             return sends;
         }
 
+        /// <summary>仅在群聊中响应两种标点写法。</summary>
         [ChatScope(ChatScope.Group)]
         [ExactMatch("德洛莉丝!", "德洛莉丝！")]
         public string TestDolores(Post post) {
@@ -99,6 +88,7 @@ namespace RumDice.Module {
 
         }
 
+        /// <summary>监听群消息撤回，向原群发送提示。</summary>
         [EventListener(AllType.GroupRecall)]
         public Send RecallTest(Post post) {
             var send = new Send();
@@ -114,6 +104,7 @@ namespace RumDice.Module {
             return send;
         }
 
+        /// <summary>将模板中的 {echotest} 替换为测试文本。</summary>
         [InnerService("echotest")]
         public string EchoTest(string s) {
             return "很高兴程序运行一切正常";

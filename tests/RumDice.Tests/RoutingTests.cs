@@ -10,7 +10,7 @@ public sealed class RoutingTests {
     [InlineData("echo")]
     [InlineData(" 前缀 say something\t后缀  ")]
     [InlineData("\tSAY HELLO ")]
-    public void MultipleAttributesAndPhrasesResolveRealMethodWithoutChangingMessage(string input) {
+    public async Task MultipleAttributesAndPhrasesResolveRealMethodWithoutChangingMessage(string input) {
         using var f = new RoutingFixture();
         f.Manager.Load(f.Bundle);
         Assert.True(f.Match.TryMatchMessage(input, out var match));
@@ -18,9 +18,9 @@ public sealed class RoutingTests {
         Assert.Equal(7, match.Rule.Priority);
         Assert.Equal(ChatScope.Group, match.Rule.Scope);
         var post = new GroupMsg { Msg = input };
-        f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
+        await f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
         Assert.Empty(f.Sender.Sent);
-        f.Events.HandleGroupMessage(post);
+        await f.Events.HandleGroupMessage(post);
         Assert.Equal(("pong", (Post)post), Assert.Single(f.Sender.Sent));
         Assert.Equal(input, post.Msg);
         Assert.Equal(1, f.Log.Disposed);
@@ -54,7 +54,7 @@ public sealed class RoutingTests {
     [InlineData(".check", ".check")]
     [InlineData("。check\u3000abc", "。check")]
     [InlineData("check name", "check")]
-    public void ExpandedCommandMatchesRespectBoundariesAndLongestPrefix(string input, string prefix) {
+    public async Task ExpandedCommandMatchesRespectBoundariesAndLongestPrefix(string input, string prefix) {
         using var f = new RoutingFixture();
         f.Manager.Load(f.Bundle);
         Assert.True(f.Match.TryMatchMessage(input, out var result));
@@ -62,7 +62,7 @@ public sealed class RoutingTests {
         if (result.Rule.Method.Name == nameof(EchoModule.Roll)) {
             Assert.Equal(int.MinValue, result.Rule.Priority);
             Assert.Equal(ChatScope.Both, result.Rule.Scope);
-            f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
+            await f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
             Assert.Equal("rolled", Assert.Single(f.Sender.Sent).Text);
         }
     }

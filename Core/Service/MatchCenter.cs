@@ -8,30 +8,32 @@ namespace RumDice.Core;
 public sealed class MatchCenter(IRumLogger logger) {
     private MatchIndex _index = new([], []);
 
+    /// <summary>构建消息和内置服务索引，暂不影响当前匹配。</summary>
     internal MatchIndex Prepare(IReadOnlyCollection<ModuleSource> sourceTable) {
         var groupTable = sourceTable
-            .SelectMany(source => source.Bundle.MessageRuleTable
-                .InDeclarationOrder(r => r.DeclaringType, r => r.Method))
+            .SelectMany(source => source.Bundle.MessageRuleTable)
             .GroupBy(rule => rule.Priority)
             .OrderBy(group => group.Key)
             .Select(group => new PriorityGroup(group))
             .ToImmutableArray();
 
         var innerTable = new Dictionary<string, InnerServiceRule>(StringComparer.OrdinalIgnoreCase);
-        var innerRules = sourceTable
-            .SelectMany(source => source.Bundle.InnerServiceTable
-                .InDeclarationOrder(r => r.DeclaringType, r => r.Method));
+        var innerRules = sourceTable.SelectMany(source => source.Bundle.InnerServiceTable);
         foreach (var rule in innerRules) {
             ArgumentException.ThrowIfNullOrWhiteSpace(rule.Prefix);
             if (!innerTable.TryAdd(rule.Prefix, rule))
                 throw new InvalidOperationException(
                     $"内置服务前缀 '{rule.Prefix}' 冲突：{innerTable[rule.Prefix].SourceId} 与 {rule.SourceId}");
         }
+
+        // 先尝试长前缀，避免短前缀抢先命中。
         return new MatchIndex(groupTable, innerTable.Values.OrderByDescending(r => r.Prefix.Length).ToImmutableArray());
     }
 
+    /// <summary>切换索引，已开始的查询继续使用原快照。</summary>
     internal void Commit(MatchIndex nextIndex) => Volatile.Write(ref _index, nextIndex);
 
+    /// <summary>按优先级查找首条通过过滤的规则，保留命中的原文。</summary>
     public bool TryMatchMessage(string? message, out MatchResult result, Func<MessageRule, bool>? filter = null) {
         var index = Volatile.Read(ref _index);
         var text = message.AsSpan().Trim();
@@ -39,6 +41,7 @@ public sealed class MatchCenter(IRumLogger logger) {
         if (text.IsEmpty)
             return false;
 
+        // 同一优先级内依次尝试精确匹配、前缀匹配和复杂规则。
         foreach (var group in index.PriorityGroupTable) {
             if ((group.ExactTable.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text, out var exact) ||
                  group.ExactIgnoreCaseTable.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text, out exact)) &&
@@ -72,6 +75,7 @@ public sealed class MatchCenter(IRumLogger logger) {
         return false;
     }
 
+    /// <summary>忽略大小写，选择匹配前缀最长的内置服务。</summary>
     public bool TryMatchInnerService(string? expression, [NotNullWhen(true)] out InnerServiceRule? rule) {
         var index = Volatile.Read(ref _index);
         if (!string.IsNullOrWhiteSpace(expression)) {
