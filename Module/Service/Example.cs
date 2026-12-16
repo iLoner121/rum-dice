@@ -1,10 +1,5 @@
 using RumDice.Framework;
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Net.Http.Headers;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace RumDice.Module {
     [RumModule]
@@ -26,13 +21,9 @@ namespace RumDice.Module {
         }
 
         /// <summary>提取 echo 命令后的文本，按模板生成回复。</summary>
-        /// <param name="post">触发命令的消息，也可直接声明为 BaseMsg。</param>
         [CommandMatch("echo", AllowBare = true)]
-        public Send TestEcho(Post post) {
-            // 命令由消息触发，传入的 Post 一定是 BaseMsg。
-            var baseMessage = (BaseMsg)post;
-
-            string echo = _msgTool.GetMsgWithoutPrefix(post, "echo");
+        public Send TestEcho(Message message) {
+            string echo = _msgTool.GetMsgWithoutPrefix(message.Text, "echo");
 
             // 回复内容由词条模板配置，也可以直接返回文本。
             echo = _msgTool.GenerateMsg("RumDice.Module.IExample.TestEcho", new List<string> { echo });
@@ -44,69 +35,40 @@ namespace RumDice.Module {
             string word = returnWords.table["RumDice.Module.IExample.TestEcho"]["default"];
             _logger.Debug("echo", $"echo测试程序默认的返回词是：{word}");
 
-            // 根据原消息确定群聊或私聊目标。
-            Send send = _msgTool.MakeSend(echo, post);
-
-            return send;
+            return new Send { Text = echo };
         }
 
         /// <summary>前缀命中后仅输出到控制台。</summary>
         [KeyWordMatch(".prefixt", Mode = MatchMode.Prefix)]
-        public void TestKeyWord1(Post post) {
+        public void TestKeyWord1() {
             Console.WriteLine("testkeyword1已被触发");
         }
 
         /// <summary>用更高优先级处理与短前缀重叠的消息。</summary>
         [KeyWordMatch(".prefixtest", Mode = MatchMode.Prefix)]
         [Priority(1)]
-        public Send TestKeyWord2(Post post) {
+        public Send TestKeyWord2() {
             var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord2的参数" });
-            var send = _msgTool.MakeSend(msg, post);
-            return send;
+            return new Send { Text = msg };
         }
 
         /// <summary>演示通过列表返回一批回复。</summary>
         [ExactMatch("replytest")]
-        public List<Send> TestKeyWord3(Post post) {
+        public List<Send> TestKeyWord3() {
             var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord3的参数" });
-            var sends = _msgTool.MakeSend(new List<string> { msg }, post);
-            return sends;
+            return [new Send { Text = msg }];
         }
 
         /// <summary>仅在群聊中响应两种标点写法。</summary>
         [ChatScope(ChatScope.Group)]
         [ExactMatch("德洛莉丝!", "德洛莉丝！")]
-        public string TestDolores(Post post) {
-            var num = new Random().Next(10);
-            string res;
-            if(num%4==0) {
-                res ="喵~";
-            } else {
-                res = "你好！";
-            }
-            return res;
-
-        }
-
-        /// <summary>监听群消息撤回，向原群发送提示。</summary>
-        [EventListener(AllType.GroupRecall)]
-        public Send RecallTest(Post post) {
-            var send = new Send();
-            send.BotType = post.BotType;
-            send.Msg = "有人撤回了信息，但是我不告诉你内容是什么";
-            if(post is FriendRecallNotice a) {
-                send.UserID = a.UserID;
-                return send;
-            } else if(post is GroupRecallNotice b ) {
-                send.GroupID=b.GroupID;
-                return send;
-            }
-            return send;
+        public string TestDolores() {
+            return Random.Shared.Next(10) % 4 == 0 ? "喵~" : "你好！";
         }
 
         /// <summary>将模板中的 {echotest} 替换为测试文本。</summary>
-        [InnerService("echotest")]
-        public string EchoTest(string s) {
+        [Inline("echotest")]
+        public string EchoTest() {
             return "很高兴程序运行一切正常";
         }
     }

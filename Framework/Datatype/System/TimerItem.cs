@@ -3,8 +3,8 @@ namespace RumDice.Framework;
 /// <summary>每个声明独立计次，运行状态只由 RumTimer 在锁内更新。</summary>
 public sealed class TimerItem {
     internal TimerRule? Rule { get; }
-    internal ModuleMethod<CompiledScheduleHandler>? Handler { get; }
-    internal Action<Post>? Action { get; }
+    internal ModuleMethod<CompiledHandler>? Handler { get; }
+    internal Action? Action { get; }
     internal TimeOnly? ParsedClockTime { get; }
     internal long IntervalSeconds { get; }
     internal long LastRunTimestamp { get; set; }
@@ -12,7 +12,7 @@ public sealed class TimerItem {
 
     internal TimerItem(
         TimerRule? rule,
-        Action<Post>? action,
+        Action? action,
         TimeOnly? clock,
         long interval,
         int count) {

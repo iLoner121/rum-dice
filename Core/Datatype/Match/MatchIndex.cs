@@ -4,4 +4,4 @@ namespace RumDice.Core;
 
 internal sealed record MatchIndex(
     ImmutableArray<PriorityGroup> PriorityGroupTable,
-    ImmutableArray<InnerServiceRule> InnerServiceTable);
+    ImmutableArray<InlineRule> InlineTable);

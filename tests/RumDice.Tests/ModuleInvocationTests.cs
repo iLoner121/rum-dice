@@ -15,31 +15,30 @@ public sealed class ModuleInvocationTests {
     }
 
     [Fact]
-    public async Task BothHandlerKindsNormalizeSyncCompletedAndSuspendedReplies() {
+    public async Task MessageAndEventMethodsNormalizeSyncCompletedAndSuspendedActions() {
         using var f = new RoutingFixture();
-        await Check("text", new(HandlerReplyKind.Text, Text: "text"));
-        await Check<string?>(null, default);
-        await Check<Send?>(null, default);
-        await Check<List<Send>?>(null, default);
-        var send = new OneBotSend();
-        var kook = new KookSend();
-        await Check<Send>(send, new(HandlerReplyKind.SingleSend, Single: send));
-        await Check(send, new(HandlerReplyKind.SingleSend, Single: send));
-        await Check(kook, new(HandlerReplyKind.SingleSend, Single: kook));
+        await Check("text", [new Send { Text = "text" }]);
+        await Check<string?>(null, []);
+        await Check<Send?>(null, []);
+        await Check<List<Send>?>(null, []);
+        var send = TestMessages.ToGroup("test");
+        var kook = new Send { Text = "kook" };
+        await Check(send, [send]);
+        await Check<BotAction>(kook, [kook]);
         var list = new List<Send> { send, kook };
-        var array = list.ToArray();
-        await Check(list, new(HandlerReplyKind.SendBatch, Batch: list));
-        await Check(array, new(HandlerReplyKind.SendBatch, Batch: array));
-        await Check<IReadOnlyList<Send>>(list, new(HandlerReplyKind.SendBatch, Batch: list));
-        var immutable = list.ToImmutableArray();
-        await Check(immutable, new(HandlerReplyKind.SendBatch, Batch: immutable));
+        await Check(list, list);
+        await Check(list.ToArray(), list);
+        await Check<IReadOnlyList<Send>>(list, list);
+        await Check(list.ToImmutableArray(), list);
+        await Check<BotAction[]>([send, kook], list);
+        await Check<IReadOnlyList<BotAction>>(list, list);
 
-        async Task Check<T>(T value, HandlerReply expected) {
+        async Task Check<T>(T value, IReadOnlyList<BotAction> expected) {
             var type = typeof(Replies<T>);
             foreach (var name in new[] { "Sync", "ViaTask", "ViaValueTask" }) {
                 var method = type.GetMethod(name)!;
                 var rule = f.Rule("test") with { DeclaringType = type, Method = method };
-                var binding = new EventBinding(AllType.Post, "test", type, method, DIModuleActivator.Default);
+                var binding = new EventBinding(EventType.MessageReceived, "test", type, method, DIModuleActivator.Default);
                 var bundle = f.Source("test", rule) with { EventTable = [binding] };
                 var prepared = ModuleSource.Prepare(bundle, DIModuleActivator.Default).Bundle;
                 CompiledHandler[] handlers = [
@@ -48,11 +47,11 @@ public sealed class ModuleInvocationTests {
                 ];
                 foreach (var invoke in handlers) {
                     var service = new Replies<T>(value);
-                    var pending = invoke(service, new Post(), default);
+                    var pending = invoke(service, TestMessages.Group(), default);
                     Assert.Equal(name == "Sync", pending.IsCompleted);
                     service.Release.SetResult(value);
                     Assert.Equal(expected, await pending);
-                    var completed = invoke(service, new Post(), default);
+                    var completed = invoke(service, TestMessages.Group(), default);
                     Assert.True(completed.IsCompletedSuccessfully);
                     Assert.Equal(expected, await completed);
                 }
@@ -63,11 +62,11 @@ public sealed class ModuleInvocationTests {
     private sealed class Signatures {
         public void Empty() { }
         public void PostOnly(Post post) => Assert.NotNull(post);
-        public void Group(GroupMsg post) { }
-        public void Private(PrivateMsg post) { }
-        public void Message(BaseMsg post) { }
-        public void Recall(GroupRecallNotice post) { }
-        public void Notice(BaseNotice post) { }
+        public void Group(Message post) { }
+        public void Private(Message post) { }
+        public void Message(Message post) { }
+        public void Recall(Notice post) { }
+        public void Notice(Notice post) { }
         public string Inner(string name) => name;
         public Task<string?> NullText() => Task.FromResult<string?>(null);
         public ValueTask<string> WithToken(CancellationToken token) => new(token.CanBeCanceled.ToString());
@@ -79,7 +78,7 @@ public sealed class ModuleInvocationTests {
         public void WrongOrder(CancellationToken token, Post post) { }
         public void Duplicate(CancellationToken first, CancellationToken second) { }
         public void ByRef(ref Post post) { }
-        public void ByOut(out Post post) => post = new();
+        public void ByOut(out Post post) => post = TestMessages.Group();
         public void ByIn(in Post post) { }
         public static void Static() { }
         public void Generic<T>() { }
@@ -88,7 +87,7 @@ public sealed class ModuleInvocationTests {
         public Task<int> TaskNumber() => Task.FromResult(1);
         public ValueTask<object> Unknown() => new(new object());
         public IEnumerable<Send> Enumerable() => [];
-        public Send Single() => new();
+        public Send Single() => TestMessages.ToGroup("test");
     }
 
     private static readonly Type Module = typeof(Signatures);
@@ -110,9 +109,7 @@ public sealed class ModuleInvocationTests {
     [InlineData("TaskNumber", "返回类型")]
     [InlineData("Unknown", "返回类型")]
     [InlineData("Enumerable", "返回类型")]
-    [InlineData("Group", "BaseMsg")]
-    [InlineData("Private", "BaseMsg")]
-    [InlineData("Recall", "BaseMsg")]
+    [InlineData("Recall", "Message")]
     public void InvalidMessageMethodsIdentifySourceAndSignatureBeforePublication(string name, string reason) {
         using var f = new RoutingFixture();
         var rule = f.Rule("bad") with { DeclaringType = Module, Method = Method(name) };
@@ -153,21 +150,19 @@ public sealed class ModuleInvocationTests {
     }
 
     [Fact]
-    public void EveryDispatchableEventDeclaresItsParameterAndOnlyStartDefaultsToPost() {
-        foreach (var eventType in Enum.GetValues<AllType>().Where(type => type != AllType.None)) {
-            var parameter = eventType.GetEventParameter();
-            Assert.True(parameter is not null, $"事件 {eventType} 缺少参数声明");
-            Assert.Equal(eventType == AllType.Start, parameter.DefaultPost);
-            if (parameter.DefaultPost)
-                Assert.Equal(typeof(Post), parameter.Type);
-        }
+    public void EventParametersDistinguishStartupFromIncomingMessages() {
+        Assert.Equal(100, EventType.Start.Value);
+        Assert.Null(EventType.Start.ParameterType);
+        Assert.Equal(nameof(EventType.MessageReceived), EventType.MessageReceived.Name);
+        Assert.Equal(typeof(Message), EventType.MessageReceived.ParameterType);
     }
 
     [Theory]
-    [InlineData(AllType.None)]
-    [InlineData((AllType)999)]
-    public void UnmappedEventsFailPreparationWithBindingLocation(AllType eventType) {
-        Assert.Null(eventType.GetEventParameter());
+    [InlineData(EventType.None, "None")]
+    [InlineData((EventType)999, null)]
+    public void UnmappedEventsFailPreparationWithBindingLocation(EventType eventType, string? name) {
+        Assert.Equal(name, eventType.Name);
+        Assert.Throws<ArgumentOutOfRangeException>(() => eventType.ParameterType);
         using var f = new RoutingFixture();
         var binding = new EventBinding(eventType, "test", Module, Method("Empty"), DIModuleActivator.Default);
         var bundle = f.Source("plugin") with { EventTable = [binding] };
@@ -178,82 +173,52 @@ public sealed class ModuleInvocationTests {
     }
 
     [Fact]
-    public void RepeatedMethodsStillValidateEachScopeAndPreviouslyBoundInput() {
+    public void OneMethodMustSatisfyEveryAttributeBeforePublication() {
         using var f = new RoutingFixture();
-        var group = f.Rule("group", scope: ChatScope.Group) with { DeclaringType = Module, Method = Method("Group") };
-        var invalid = group with { Scope = ChatScope.Private, PatternTable = ["other"] };
-        var error = Assert.Throws<InvalidOperationException>(() => f.Manager.Load(f.Source("test", group, invalid)));
-        Assert.Contains(nameof(PrivateMsg), error.Message);
-        f.Manager.Load(f.Source("test", group));
+        var rule = f.Rule("group", scope: ChatScope.Group) with { DeclaringType = Module, Method = Method("Group") };
+        var other = rule with { Scope = ChatScope.Private, PatternTable = ["other"] };
+        f.Manager.Load(f.Source("test", rule, other));
         Assert.True(f.Match.TryMatchMessage("group", out var original));
-        var changed = original.Rule with { Scope = ChatScope.Both };
-        Assert.Throws<InvalidOperationException>(() => f.Manager.Reload(f.Source("test", changed)));
+        var invalid = new EventBinding(EventType.Start, "test", Module, rule.Method, DIModuleActivator.Default);
+        var replacement = f.Source("test", original.Rule) with { EventTable = [invalid] };
+        Assert.Throws<InvalidOperationException>(() => f.Manager.Reload(replacement));
         Assert.True(f.Match.TryMatchMessage("group", out var retained));
         Assert.Same(original.Rule.Handler, retained.Rule.Handler);
+        Assert.True(f.Match.TryMatchMessage("other", out _));
     }
 
     [Fact]
-    public async Task StartAndPostOnTheSameMethodHandleNullArgumentsIndependently() {
+    public async Task CommandsAndInlineExpressionsCanShareATokenOnlyMethod() {
         using var f = new RoutingFixture();
-        var start = new EventBinding(AllType.Start, "test", Module, Method("PostOnly"), DIModuleActivator.Default);
-        var bundle = f.Source("test") with { EventTable = [start, start with { EventType = AllType.Post }] };
-        var bindings = ModuleSource.Prepare(bundle, DIModuleActivator.Default).Bundle.EventTable;
-        var module = new Signatures();
-        await bindings[0].Handler.Invoker(module, null, default);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await bindings[1].Handler.Invoker(module, null, default));
+        var method = Method("WithToken");
+        var rule = f.Rule("value") with { DeclaringType = Module, Method = method };
+        var inline = new InlineRule("value", "test", Module, method, DIModuleActivator.Default);
+        var source = f.Source("test", rule) with { InlineTable = [inline] };
+        var bound = ModuleSource.Prepare(source, DIModuleActivator.Default).Bundle;
+        var service = new Signatures();
+        var token = new CancellationToken(true);
+        var result = await bound.MessageRuleTable.Single().Handler.Invoker(service, TestMessages.Group(), token);
+        var send = Assert.IsType<Send>(Assert.Single(result));
+        Assert.Equal("True", send.Text);
+        Assert.Equal(send.Text, await bound.InlineTable.Single().Handler.Invoker(service, "value", token));
     }
 
     [Fact]
-    public async Task MessageAndEventParametersMustAcceptTheirDispatchTypes() {
-        using var f = new RoutingFixture();
-        var module = new Signatures();
-        var group = Message("Group", ChatScope.Group);
-        var direct = Message("Private", ChatScope.Private);
-        await group(module, new GroupMsg(), default);
-        await direct(module, new PrivateMsg(), default);
-        await Message("Message", ChatScope.Both)(module, new PrivateMsg(), default);
-        Assert.Throws<InvalidOperationException>(() => Message("Private", ChatScope.Group));
-        Assert.Throws<InvalidOperationException>(() => Message("Group", ChatScope.Private));
-        Assert.Throws<InvalidOperationException>(() => Event("Recall", AllType.FriendRecall));
-        Assert.Throws<InvalidOperationException>(() => Event("Private", AllType.Msg));
-        Assert.Throws<InvalidOperationException>(() => Event("Notice", AllType.Post));
-        await Event("Recall", AllType.GroupRecall)(module, new GroupRecallNotice(), default);
-        await Event("Notice", AllType.GroupRecall)(module, new GroupRecallNotice(), default);
-        await Event("PostOnly", AllType.Start)(module, null, default);
-        await Event("Empty", AllType.Start)(module, null, default);
-        foreach (var eventType in Enum.GetValues<AllType>().Where(t => t != AllType.None))
-            Event("PostOnly", eventType);
-
-        CompiledHandler Message(string name, ChatScope scope) {
-            var rule = f.Rule("test", scope: scope) with { DeclaringType = Module, Method = Method(name) };
-            var source = ModuleSource.Prepare(f.Source("test", rule), DIModuleActivator.Default);
-            return source.Bundle.MessageRuleTable.Single().Handler.Invoker;
-        }
-
-        CompiledHandler Event(string name, AllType type) {
-            var binding = new EventBinding(type, "test", Module, Method(name), DIModuleActivator.Default);
-            var bundle = f.Source("test") with { EventTable = [binding] };
-            var source = ModuleSource.Prepare(bundle, DIModuleActivator.Default);
-            return source.Bundle.EventTable.Single().Handler.Invoker;
-        }
-    }
-
-    [Fact]
-    public async Task NoReplyAndInnerServiceAdaptersHandleTokensAndNullResults() {
+    public async Task NoReplyAndInlineAdaptersHandleTokensAndNullResults() {
         var module = new Signatures();
         using var cancellation = new CancellationTokenSource();
-        foreach (var name in new[] { "Empty", "Nothing", "Done", "PostOnly" }) {
-            var invoke = ModuleMethodInvoker.CompileHandler("test", Module, Method(name), typeof(BaseMsg));
-            Assert.Equal(default, await invoke(module, new GroupMsg(), default));
-            var tick = ModuleMethodInvoker.CompileScheduleHandler("test", Module, Method(name));
-            await tick(module, null, default);
+        foreach (var name in new[] { "Empty", "Nothing", "Done" }) {
+            var invoke = ModuleMethodInvoker.CompileHandler("test", Module, Method(name), typeof(Message));
+            Assert.Empty(await invoke(module, TestMessages.Group(), default));
+            var tick = ModuleMethodInvoker.CompileHandler("test", Module, Method(name), null);
+            Assert.Empty(await tick(module, null, default));
         }
         Assert.Equal("value", await Expand("Inner"));
         Assert.Equal("", await Expand("NullText"));
         Assert.Equal("True", await Expand("WithToken"));
 
         ValueTask<string> Expand(string name) =>
-            ModuleMethodInvoker.CompileInnerService("test", Module, Method(name))(module, "value", cancellation.Token);
+            ModuleMethodInvoker.CompileInline("test", Module, Method(name))(module, "value", cancellation.Token);
     }
 
     [Fact]
@@ -263,15 +228,15 @@ public sealed class ModuleInvocationTests {
         f.Manager.Load(f.Bundle with { TimerTable = [interval] });
         var next = f.Source("builtin", f.Rule("replacement"));
         foreach (var name in new[] { "PostOnly", "Nothing", "Empty", "Single" })
-            Reject(next with { InnerServiceTable = [new("new:", "", Module, Method(name), DIModuleActivator.Default)] }, name);
+            Reject(next with { InlineTable = [new("new:", "", Module, Method(name), DIModuleActivator.Default)] }, name);
         foreach (var name in new[] { "Recall", "Number", "AsyncVoid" })
-            Reject(next with { EventTable = [new(AllType.Start, "", Module, Method(name), DIModuleActivator.Default)] }, name);
-        foreach (var name in new[] { "Group", "Inner", "Single", "NullText", "AsyncVoid" })
+            Reject(next with { EventTable = [new(EventType.MessageReceived, "", Module, Method(name), DIModuleActivator.Default)] }, name);
+        foreach (var name in new[] { "Group", "Inner", "Number", "NullText", "AsyncVoid" })
             Reject(next with { TimerTable = [interval with { DeclaringType = Module, Method = Method(name) }] }, name);
 
         Assert.False(f.Match.TryMatchMessage("replacement", out _));
-        await f.Events.HandleGroupMessage(new GroupMsg { Msg = "echo" });
-        await f.Events.HandleEvent(AllType.Start, new Post());
+        await f.Dispatch(TestMessages.Group("echo"));
+        await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["pong", "pong", "greeting"], f.Sender.Sent.Select(item => item.Text));
         Assert.Equal("value(draw:x)", await f.Processor.ExpandAsync("{draw:x}"));
         await f.Timer.RunDueAsync(DateTimeOffset.Now.AddMinutes(2));

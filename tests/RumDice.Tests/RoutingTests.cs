@@ -17,12 +17,14 @@ public sealed class RoutingTests {
         Assert.Equal(typeof(EchoModule).GetMethod(nameof(EchoModule.Echo)), match.Rule.Method);
         Assert.Equal(7, match.Rule.Priority);
         Assert.Equal(ChatScope.Group, match.Rule.Scope);
-        var post = new GroupMsg { Msg = input };
-        await f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
+        var post = TestMessages.Group(input);
+        await f.Dispatch(TestMessages.Direct(input));
         Assert.Empty(f.Sender.Sent);
-        await f.Events.HandleGroupMessage(post);
-        Assert.Equal(("pong", (Post)post), Assert.Single(f.Sender.Sent));
-        Assert.Equal(input, post.Msg);
+        await f.Dispatch(post);
+        var send = Assert.Single(f.Sender.Sent);
+        Assert.Equal("pong", send.Text);
+        Assert.Same(post.Target, send.Target);
+        Assert.Equal(input, post.Text);
         Assert.Equal(1, f.Log.Disposed);
     }
 
@@ -62,26 +64,38 @@ public sealed class RoutingTests {
         if (result.Rule.Method.Name == nameof(EchoModule.Roll)) {
             Assert.Equal(int.MinValue, result.Rule.Priority);
             Assert.Equal(ChatScope.Both, result.Rule.Scope);
-            await f.Events.HandlePrivateMessage(new PrivateMsg { Msg = input });
+            await f.Dispatch(TestMessages.Direct(input));
             Assert.Equal("rolled", Assert.Single(f.Sender.Sent).Text);
         }
     }
 
     [Fact]
-    public async Task EventBroadcastAndInnerServiceResolveAndDisposeEachHandlerSeparately() {
+    public async Task OneMethodCanAnswerACommandAndExpandAnInlineExpression() {
         using var f = new RoutingFixture();
         f.Manager.Load(f.Bundle);
-        var post = new Post();
-        await f.Events.HandleEvent(AllType.Honor, post);
+        await f.Dispatch(TestMessages.Direct(".roll"));
+        Assert.Equal("rolled", Assert.Single(f.Sender.Sent).Text);
+        Assert.Equal("result=rolled", await f.Processor.ExpandAsync("result={roll}"));
+        Assert.Single(f.Sender.Sent);
+    }
+
+    [Fact]
+    public async Task EventBroadcastAndInlineResolveAndDisposeEachHandlerSeparately() {
+        using var f = new RoutingFixture();
+        f.Manager.Load(f.Bundle);
+        var post = TestMessages.Group();
+        await f.Events.HandleEvent(EventType.Start);
+        Assert.Equal(["tick"], f.Log.Calls);
+        Assert.Equal(1, f.Log.Disposed);
         Assert.Empty(f.Sender.Sent);
-        await f.Events.HandleEvent(AllType.Start, post);
+        await f.Events.HandleEvent(EventType.MessageReceived, post);
         Assert.Equal(["pong", "greeting"], f.Sender.Sent.Select(s => s.Text));
-        Assert.All(f.Sender.Sent, item => Assert.Same(post, item.Context));
-        Assert.Equal(2, f.Log.Disposed);
-        Assert.True(f.Match.TryMatchInnerService("DRAW:Special:x", out var rule));
+        Assert.All(f.Sender.Sent, item => Assert.Same(post.Target, item.Target));
+        Assert.Equal(3, f.Log.Disposed);
+        Assert.True(f.Match.TryMatchInline("DRAW:Special:x", out var rule));
         Assert.Equal("draw:special:", rule.Prefix);
         Assert.Equal("value(draw:a+b)(split)", f.Processor.Expand("{draw:a+b}{split}"));
-        Assert.Equal(3, f.Log.Disposed);
+        Assert.Equal(4, f.Log.Disposed);
         Assert.Empty(f.Diagnostics);
     }
 

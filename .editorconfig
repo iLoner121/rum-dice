@@ -18,6 +18,11 @@ csharp_new_line_before_finally = false
 csharp_new_line_before_members_in_object_initializers = true
 csharp_new_line_before_members_in_anonymous_types = true
 
+# 业务分派展开为 switch 语句，标签与分支内容各缩进一级。
+csharp_indent_switch_labels = true
+csharp_indent_case_contents = true
+csharp_style_prefer_switch_expression = false
+
 # 多行调用链从首个链式方法前换行，同级的点号对齐。
 # 参数或 lambda 内的嵌套调用链再缩进一级，短链可以保持单行。
 # 以下换行选项适用于 Rider / ReSharper。

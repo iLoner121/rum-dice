@@ -140,7 +140,7 @@ public class DataCenter {
 
         if (!_snapshots.TryGetValue(relativePath, out var entry)) {
             if (_issuesByPath.TryGetValue(relativePath, out var issue)) {
-                _logger.Warn("DataCenter", $"文件在扫描阶段加载失败（{issue.Kind}）：{issue.RelativePath} ({issue.FullPath}) - {issue.Message}");
+                _logger.Warn("DataCenter", $"文件在扫描阶段加载失败（{issue.Type}）：{issue.RelativePath} ({issue.FullPath}) - {issue.Message}");
             } else {
                 _logger.Warn("DataCenter", $"当前快照中不存在目标文件：{relativePath}");
             }
@@ -376,12 +376,12 @@ public class DataCenter {
             using var jsonReader = new JsonTextReader(reader) { DateParseHandling = DateParseHandling.None };
 
             if (!jsonReader.Read()) {
-                RecordIssue(relativePath, fullPath, DataFileIssueKind.InvalidJson, "JSON 文件为空");
+                RecordIssue(relativePath, fullPath, DataFileIssueType.InvalidJson, "JSON 文件为空");
                 return;
             }
 
             if (jsonReader.TokenType != JsonToken.StartObject) {
-                RecordIssue(relativePath, fullPath, DataFileIssueKind.InvalidRootType,
+                RecordIssue(relativePath, fullPath, DataFileIssueType.InvalidRootType,
                     $"JSON 根节点必须为对象，实际为 {jsonReader.TokenType}");
                 return;
             }
@@ -390,7 +390,7 @@ public class DataCenter {
 
             while (jsonReader.Read()) {
                 if (jsonReader.TokenType != JsonToken.Comment) {
-                    RecordIssue(relativePath, fullPath, DataFileIssueKind.InvalidJson,
+                    RecordIssue(relativePath, fullPath, DataFileIssueType.InvalidJson,
                         $"JSON 末尾存在多余内容（{jsonReader.TokenType}，行 {jsonReader.LineNumber}，列 {jsonReader.LinePosition}）");
                     return;
                 }
@@ -399,7 +399,7 @@ public class DataCenter {
             string? fileType = null;
             if (jObject.TryGetValue("fileType", StringComparison.Ordinal, out var ftToken)) {
                 if (ftToken.Type != JTokenType.String || string.IsNullOrWhiteSpace(ftToken.Value<string>())) {
-                    RecordIssue(relativePath, fullPath, DataFileIssueKind.InvalidMetadata,
+                    RecordIssue(relativePath, fullPath, DataFileIssueType.InvalidMetadata,
                         $"fileType 必须为非空字符串，实际为 {ftToken.Type}");
                     return;
                 }
@@ -408,21 +408,21 @@ public class DataCenter {
 
             _snapshots[relativePath] = new SnapshotEntry(relativePath, fullPath, fileType, jObject);
         } catch (JsonReaderException ex) {
-            RecordIssue(relativePath, fullPath, DataFileIssueKind.InvalidJson,
+            RecordIssue(relativePath, fullPath, DataFileIssueType.InvalidJson,
                 $"JSON 语法错误（行 {ex.LineNumber}，列 {ex.LinePosition}）：{ex.Message}");
         } catch (JsonException ex) {
-            RecordIssue(relativePath, fullPath, DataFileIssueKind.InvalidJson,
+            RecordIssue(relativePath, fullPath, DataFileIssueType.InvalidJson,
                 $"JSON 解析失败：{ex.Message}");
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-            RecordIssue(relativePath, fullPath, DataFileIssueKind.IoError,
+            RecordIssue(relativePath, fullPath, DataFileIssueType.IoError,
                 $"读取文件失败：{ex.Message}");
         }
     }
 
-    private void RecordIssue(string relativePath, string fullPath, DataFileIssueKind kind, string message) {
-        var issue = new DataFileIssue(relativePath, fullPath, kind, message);
+    private void RecordIssue(string relativePath, string fullPath, DataFileIssueType type, string message) {
+        var issue = new DataFileIssue(relativePath, fullPath, type, message);
         _issuesByPath[relativePath] = issue;
-        _logger.Warn("DataCenter", $"跳过异常 JSON 文件（{kind}）：{relativePath} ({fullPath}) - {message}");
+        _logger.Warn("DataCenter", $"跳过异常 JSON 文件（{type}）：{relativePath} ({fullPath}) - {message}");
     }
 
     private bool TryDeserialize<T>(SnapshotEntry entry, out T? value) {
@@ -431,7 +431,7 @@ public class DataCenter {
         string? expectedFileType = ResolveDeclaredFileType(typeof(T));
         if (!string.Equals(entry.FileType, expectedFileType, StringComparison.Ordinal)) {
             _logger.Warn("DataCenter",
-                $"读取文件类型不匹配（{DataFileIssueKind.TypeMismatch}）：{entry.RelativePath} 声明为 {entry.FileType ?? "<none>"}，目标类型 {typeof(T).Name} 期望 {expectedFileType ?? "<none>"}");
+                $"读取文件类型不匹配（{DataFileIssueType.TypeMismatch}）：{entry.RelativePath} 声明为 {entry.FileType ?? "<none>"}，目标类型 {typeof(T).Name} 期望 {expectedFileType ?? "<none>"}");
             return false;
         }
 
@@ -440,7 +440,7 @@ public class DataCenter {
             var converted = entry.Document.ToObject<T>(serializer);
             if (converted is null) {
                 _logger.Warn("DataCenter",
-                    $"反序列化结果为空（{DataFileIssueKind.DeserializationFailed}）：{entry.RelativePath} -> {typeof(T).Name}");
+                    $"反序列化结果为空（{DataFileIssueType.DeserializationFailed}）：{entry.RelativePath} -> {typeof(T).Name}");
                 return false;
             }
 
@@ -448,7 +448,7 @@ public class DataCenter {
             return true;
         } catch (Exception ex) when (ex is JsonException or InvalidCastException or FormatException or ArgumentException) {
             _logger.Warn(ex,
-                $"反序列化文件失败（{DataFileIssueKind.DeserializationFailed}）：{entry.RelativePath} -> {typeof(T).Name}");
+                $"反序列化文件失败（{DataFileIssueType.DeserializationFailed}）：{entry.RelativePath} -> {typeof(T).Name}");
             return false;
         }
     }

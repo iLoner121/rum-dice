@@ -5,7 +5,7 @@ namespace RumDice.Core;
 
 /// <summary>关联监听事件与模块方法，同一方法可监听多个事件。</summary>
 public sealed record EventBinding(
-    AllType EventType,
+    EventType EventType,
     string SourceId,
     Type DeclaringType,
     MethodInfo Method,

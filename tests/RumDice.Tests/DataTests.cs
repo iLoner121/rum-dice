@@ -135,21 +135,21 @@ public sealed class DataTests {
         Assert.Equal(7, issues.Count);
         var issueByPath = issues.ToDictionary(i => i.RelativePath, StringComparer.Ordinal);
 
-        Assert.Equal(DataFileIssueKind.InvalidJson, issueByPath["empty.json"].Kind);
-        Assert.Equal(DataFileIssueKind.InvalidJson, issueByPath["truncated.json"].Kind);
+        Assert.Equal(DataFileIssueType.InvalidJson, issueByPath["empty.json"].Type);
+        Assert.Equal(DataFileIssueType.InvalidJson, issueByPath["truncated.json"].Type);
         Assert.Contains("truncated.json", issueByPath["truncated.json"].FullPath);
-        Assert.Equal(DataFileIssueKind.InvalidRootType, issueByPath["array.json"].Kind);
-        Assert.Equal(DataFileIssueKind.InvalidRootType, issueByPath["scalar.json"].Kind);
-        Assert.Equal(DataFileIssueKind.InvalidJson, issueByPath["duplicate.json"].Kind);
-        Assert.Equal(DataFileIssueKind.InvalidMetadata, issueByPath["bad-meta.json"].Kind);
-        Assert.Equal(DataFileIssueKind.InvalidJson, issueByPath["trailing.json"].Kind);
+        Assert.Equal(DataFileIssueType.InvalidRootType, issueByPath["array.json"].Type);
+        Assert.Equal(DataFileIssueType.InvalidRootType, issueByPath["scalar.json"].Type);
+        Assert.Equal(DataFileIssueType.InvalidJson, issueByPath["duplicate.json"].Type);
+        Assert.Equal(DataFileIssueType.InvalidMetadata, issueByPath["bad-meta.json"].Type);
+        Assert.Equal(DataFileIssueType.InvalidJson, issueByPath["trailing.json"].Type);
 
         Assert.False(data.TryReadFile<Document>("truncated.json", out var brokenRead));
         Assert.Null(brokenRead);
         Assert.False(data.TryReadFile<Document>("missing.json", out var missingRead));
         Assert.Null(missingRead);
         Assert.False(issueByPath.ContainsKey("missing.json"));
-        Assert.Contains(logs, l => l.Contains("truncated.json") && l.Contains(nameof(DataFileIssueKind.InvalidJson)));
+        Assert.Contains(logs, l => l.Contains("truncated.json") && l.Contains(nameof(DataFileIssueType.InvalidJson)));
 
         foreach (var (name, bytes) in originalBytes)
             Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(root, name)));
@@ -175,7 +175,7 @@ public sealed class DataTests {
         // Declared vs different declared -> TypeMismatch.
         Assert.False(data.TryReadFile<ReturnWordTable>("typed.json", out var wrongType));
         Assert.Null(wrongType);
-        Assert.Contains(logs, l => l.Contains(nameof(DataFileIssueKind.TypeMismatch)) && l.Contains("typed.json"));
+        Assert.Contains(logs, l => l.Contains(nameof(DataFileIssueType.TypeMismatch)) && l.Contains("typed.json"));
 
         // Declared on disk vs unannotated target -> TypeMismatch.
         Assert.False(data.TryReadFile<PlainConfig>("typed.json", out _));
@@ -194,7 +194,7 @@ public sealed class DataTests {
         // Untagged on disk vs unannotated target with incompatible field -> DeserializationFailed.
         Assert.False(data.TryReadFile<PlainConfig>("wrong-shape.json", out var wrongShape));
         Assert.Null(wrongShape);
-        Assert.Contains(logs, l => l.Contains(nameof(DataFileIssueKind.DeserializationFailed)) && l.Contains("wrong-shape.json"));
+        Assert.Contains(logs, l => l.Contains(nameof(DataFileIssueType.DeserializationFailed)) && l.Contains("wrong-shape.json"));
     }
 
     [Fact]

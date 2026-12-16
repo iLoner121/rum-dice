@@ -158,7 +158,7 @@ public sealed class StartupTests {
                 File.Move(config, config + ".used");
                 using var host = Startup.BuildHost(settings, temp.Root, services => {
                     var server = settings.Env.Setting.ServerConfig;
-                    clients = [new(BotType.QQbot, server.QQbot), new(BotType.KOOKbot, server.KOOKbot)];
+                    clients = [new(Platform.QQ, server.QQbot), new(Platform.Kook, server.KOOKbot)];
                     services.RemoveAll<IPlatformClient>();
                     foreach (var client in clients)
                         services.AddSingleton<IPlatformClient>(client);
@@ -193,7 +193,7 @@ public sealed class StartupTests {
         Assert.Equal(qqEnabled ? 1 : 0, clients[0].Starts);
         Assert.Equal(kookEnabled ? 1 : 0, clients[1].Starts);
         foreach (var client in clients)
-            Assert.Equal(client.IsEnabled, client.OnReceived?.Target is MessageReceiver);
+            Assert.Equal(client.IsEnabled, client.OnReceived?.Target is PostReceiver);
         if (resources == "missing")
             Assert.False(Directory.Exists(root));
         Assert.True(Directory.Exists(Path.Combine(instance, "Log")));

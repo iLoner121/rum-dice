@@ -52,7 +52,7 @@ namespace RumDice.Tests {
             var bundle = provider.GetRequiredService<ModuleBundle>();
             Assert.Equal(1, stats.AssemblyCount);
             Assert.Equal(4, stats.SpiCount);
-            Assert.Equal(2, stats.InnerServiceCount);
+            Assert.Equal(3, stats.InlineCount);
             Assert.Equal(3, stats.EventListenerCount);
             Assert.Equal(2, stats.ScheduleCount);
             Assert.Equal(bundle.MessageRuleTable.Count, stats.MessageRuleCount);
@@ -158,19 +158,4 @@ namespace RumDice.Tests {
             Assert.True(singleton.IsDisposed);
         }
     }
-}
-
-namespace RumDice.Tests.First {
-    [RumModule(ServiceLifetime.Singleton)]
-    public sealed class SameName : ModuleScannerTests.IExtension, IDisposable {
-        internal static int Constructions;
-        public bool IsDisposed { get; private set; }
-        public SameName() => Interlocked.Increment(ref Constructions);
-        public void Dispose() => IsDisposed = true;
-    }
-}
-
-namespace RumDice.Tests.Second {
-    [RumModule]
-    public sealed class SameName : ModuleScannerTests.IExtension;
 }

@@ -17,6 +17,8 @@ public sealed class ModuleExecutionTests : IDisposable {
         public IOException Failure { get; } = new("module failure");
     }
 
+    private sealed record UnknownAction : BotAction;
+
     private sealed class Probe(State state) : IAsyncDisposable {
         private async Task Wait(string name, CancellationToken token) {
             state.Tokens.Add(token);
@@ -26,19 +28,19 @@ public sealed class ModuleExecutionTests : IDisposable {
             state.Calls.Add("completed");
         }
 
-        public async Task<string> Group(GroupMsg post, CancellationToken token) {
+        public async Task<string> Group(Message post, CancellationToken token) {
             await Wait("group", token);
-            return post.Msg + "{split}reply";
+            return post.Text + "{split}reply";
         }
 
-        public async ValueTask<IReadOnlyList<Send>> Private(PrivateMsg post, CancellationToken token) {
+        public async ValueTask<IReadOnlyList<Send>> Private(Message post, CancellationToken token) {
             await Wait("private", token);
-            return [new OneBotSend { Msg = post.Msg }, new OneBotSend { Msg = "reply" }];
+            return [new Send { Text = post.Text }, new Send { Text = "reply" }];
         }
 
-        public async Task<OneBotSend> Recall(GroupRecallNotice notice, CancellationToken token) {
-            await Wait("recall", token);
-            return new OneBotSend { Msg = notice.GroupID.ToString() };
+        public async Task<Send> ListenerReply(Message message, CancellationToken token) {
+            await Wait("listener", token);
+            return new Send { Text = message.ScopeChain.Current.Id };
         }
 
         public async ValueTask<string> Expand(string expression, CancellationToken token) {
@@ -52,10 +54,30 @@ public sealed class ModuleExecutionTests : IDisposable {
             return "late reply";
         }
 
+        public async Task IgnoreStartCancellation() {
+            await IgnoreCancellation();
+        }
+
+        public async Task FailStart() {
+            await Task.Yield();
+            throw state.Failure;
+        }
+
         public Task Start(CancellationToken token) => Wait("start", token);
-        public ValueTask Tick(Post post, CancellationToken token) => new(Wait(post.GetType().Name, token));
+        public ValueTask Tick(CancellationToken token) => new(Wait("tick", token));
         public Task Next(CancellationToken token) => Wait("next", token);
         public string Text() => "no source";
+        public Send[] MissingTarget() => [TestMessages.ToGroup("first"), new Send { Text = "missing" }];
+        public async Task<BotAction> ScheduledSend(CancellationToken token) {
+            await Wait("scheduled", token);
+            return TestMessages.ToGroup("morning");
+        }
+
+        public ValueTask<BotAction[]> ScheduledBatch() =>
+            new([TestMessages.ToGroup("first"), TestMessages.ToGroup("second")]);
+
+        public UnknownAction[] Unsupported() => [new UnknownAction()];
+        public BotAction[] Mixed() => [TestMessages.ToGroup("skip"), new UnknownAction()];
         public void Fail() => throw state.Failure;
         public Task NullTask() => null!;
         public Task<string> NullResultTask() => null!;
@@ -78,9 +100,11 @@ public sealed class ModuleExecutionTests : IDisposable {
 
     private readonly TemporaryDirectory _temp = new();
     private readonly State _state = new();
-    private readonly RecordingPlatformClient _client = new(BotType.QQbot);
+    private readonly RecordingPlatformClient _client = new(Platform.QQ);
     private readonly List<(Exception Error, string Message)> _errors = [];
     private readonly ServiceProvider _provider;
+    private readonly MatchCenter _match;
+    private readonly ModuleExecutor _executor;
     private readonly EventManager _events;
     private readonly MessageSender _sender;
     private readonly MessageProcessor _processor;
@@ -102,8 +126,10 @@ public sealed class ModuleExecutionTests : IDisposable {
         var match = new MatchCenter(logger);
         _processor = new MessageProcessor(match, factory, logger);
         _sender = new MessageSender(env!, _processor, [_client], logger);
-        _events = new EventManager(match, factory, logger, _sender);
-        _timer = new RumTimer(factory, logger);
+        _match = match;
+        _executor = new ModuleExecutor(factory, logger, new ActionExecutor(_sender));
+        _events = new EventManager(_executor, logger);
+        _timer = new RumTimer(_executor, logger);
         _manager = new ModuleManager(match, _events, _timer);
     }
 
@@ -117,13 +143,13 @@ public sealed class ModuleExecutionTests : IDisposable {
     private static readonly Type Module = typeof(Probe);
     private static MethodInfo Method(string name) => Module.GetMethod(name)!;
 
-    private static EventBinding Listener(AllType type, string name) =>
+    private static EventBinding Listener(EventType type, string name) =>
         new(type, "test", Module, Method(name), DIModuleActivator.Default);
 
     private static TimerRule Schedule(string name) =>
         new("test", Module, Method(name), false, 1, null, 1, DIModuleActivator.Default);
 
-    private static InnerServiceRule Inner(string name) =>
+    private static InlineRule Inner(string name) =>
         new("service", "test", Module, Method(name), DIModuleActivator.Default);
 
     private static MessageRule Rule(string name, ChatScope scope) =>
@@ -132,18 +158,16 @@ public sealed class ModuleExecutionTests : IDisposable {
     private static readonly ModuleBundle Bundle = new("test",
         [Rule("Group", ChatScope.Group), Rule("Private", ChatScope.Private) with { Priority = 2 }],
         [Inner("Expand")],
-        [Listener(AllType.GroupRecall, "Recall"), Listener(AllType.Start, "Start")],
+        [Listener(EventType.MessageReceived, "ListenerReply"), Listener(EventType.Start, "Start")],
         [Schedule("Tick"), Schedule("Next")]);
 
     private ValueTask Dispatch(string entry, CancellationToken token) => entry switch {
-        "group" => _events.HandleGroupMessage(new GroupMsg {
-            MsgType = MsgType.Group, BotType = BotType.QQbot, GroupID = 42, Msg = "command"
-        }, token),
-        "private" => _events.HandlePrivateMessage(new PrivateMsg { Msg = "command" }, token),
-        "recall" => _events.HandleEvent(AllType.GroupRecall, new GroupRecallNotice { GroupID = 42 }, token),
-        "start" => _events.HandleEvent(AllType.Start, cancellationToken: token),
-        "expand" => _sender.SendMessageAsync(new OneBotSend { Msg = "{service:x}" }, token),
-        "batch" => _sender.SendMessageAsync([new OneBotSend { Msg = "first" }, new OneBotSend { Msg = "{service:x}" }], token),
+        "group" => _match.HandleMessageAsync(TestMessages.Group("command"), _executor, token),
+        "private" => _match.HandleMessageAsync(TestMessages.Direct("command"), _executor, token),
+        "listener" => _events.HandleEvent(EventType.MessageReceived, TestMessages.Group(), token),
+        "start" => _events.HandleEvent(EventType.Start, cancellationToken: token),
+        "expand" => _sender.SendMessageAsync(TestMessages.ToGroup("{service:x}"), token),
+        "batch" => _sender.SendMessageAsync([TestMessages.ToGroup("first"), TestMessages.ToGroup("{service:x}")], token),
         "timer" => _timer.RunDueAsync(DateTimeOffset.Now.AddMinutes(1), token),
         _ => throw new ArgumentException(entry)
     };
@@ -151,11 +175,11 @@ public sealed class ModuleExecutionTests : IDisposable {
     [Theory]
     [InlineData("group", "group", "command|reply")]
     [InlineData("private", "private", "command|reply")]
-    [InlineData("recall", "recall", "42")]
+    [InlineData("listener", "listener", "42")]
     [InlineData("start", "start", "")]
     [InlineData("expand", "expand", "service:x|reply")]
     [InlineData("batch", "expand", "first|service:x|reply")]
-    [InlineData("timer", "Post", "")]
+    [InlineData("timer", "tick", "")]
     public async Task AwaitedHandlersKeepScopesAliveUntilCompletionAndEnqueueInOrder(
         string entry, string firstCall, string expected) {
         using var cancellation = new CancellationTokenSource();
@@ -170,13 +194,13 @@ public sealed class ModuleExecutionTests : IDisposable {
         _state.Release.SetResult();
         await pending;
         if (entry == "timer")
-            Assert.Equal(["Post", "completed", "disposed", "next", "completed", "disposed"], _state.Calls);
+            Assert.Equal(["tick", "completed", "disposed", "next", "completed", "disposed"], _state.Calls);
         else
             Assert.Equal([firstCall, "completed", "disposed"], _state.Calls);
         await _sender.DrainOnceAsync(applyDelay: false);
-        Assert.Equal(expected, string.Join('|', _client.Sent.Select(s => s.Msg)));
+        Assert.Equal(expected, string.Join('|', _client.Sent.Select(s => s.Text)));
         if (entry == "group")
-            Assert.All(_client.Sent, send => Assert.Equal(42, send.GroupID));
+            Assert.All(_client.Sent, send => Assert.Equal(TestMessages.Group().Target, send.Target));
         Assert.Empty(_errors);
     }
 
@@ -184,13 +208,13 @@ public sealed class ModuleExecutionTests : IDisposable {
     public async Task PreCancelledEmptyRequestsStillReportCancellation() {
         var token = new CancellationToken(canceled: true);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await _events.HandleEvent(AllType.Start, cancellationToken: token));
+            await _events.HandleEvent(EventType.Start, cancellationToken: token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await _events.HandleGroupMessage(new GroupMsg { Msg = "unmatched" }, token));
+            await _match.HandleMessageAsync(TestMessages.Group("unmatched"), _executor, token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await _sender.SendMessageAsync([], token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await _sender.SendMessageAsync("reply", new Post(), token));
+            await _sender.SendMessageAsync("reply", TestMessages.Group(), token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await _processor.ProcessAsync([], token));
         Assert.Empty(_errors);
@@ -221,8 +245,8 @@ public sealed class ModuleExecutionTests : IDisposable {
         using var cancellation = new CancellationTokenSource();
         _manager.Load(Bundle with {
             MessageRuleTable = [Rule("IgnoreCancellation", ChatScope.Group)],
-            EventTable = [Listener(AllType.Start, "IgnoreCancellation"), Listener(AllType.Start, "Start")],
-            InnerServiceTable = [Inner("IgnoreCancellation")]
+            EventTable = [Listener(EventType.Start, "IgnoreStartCancellation"), Listener(EventType.Start, "Start")],
+            InlineTable = [Inner("IgnoreCancellation")]
         });
         var pending = Dispatch(entry, cancellation.Token);
         Assert.Equal(["entered"], _state.Calls);
@@ -263,7 +287,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         using var host = Startup.BuildHost(LaunchConfiguration.Load(path, run: false), _temp.Root, services => {
             services.AddSingleton(_state);
             services.AddScoped<Probe>();
-            services.AddSingleton(new ModuleBundle("startup", [], [], [Listener(AllType.Start, "Start")], []));
+            services.AddSingleton(new ModuleBundle("startup", [], [], [Listener(EventType.Start, "Start")], []));
         });
         var initializer = host.Services.GetServices<IHostedService>().OfType<Initializer>().Single();
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
@@ -288,15 +312,15 @@ public sealed class ModuleExecutionTests : IDisposable {
     public async Task LogsContainOriginalBusinessExceptionsAndMethodsEvenAfterSuspension() {
         _manager.Load(Bundle with {
             MessageRuleTable = [Rule("Fail", ChatScope.Both)],
-            EventTable = [Listener(AllType.Start, "FailAsync")],
-            InnerServiceTable = [Inner("FailAsync")],
+            EventTable = [Listener(EventType.Start, "FailStart")],
+            InlineTable = [Inner("FailAsync")],
             TimerTable = [Schedule("FailTick")]
         });
 
         await Dispatch("group", default);
         CheckFailure("Fail");
         await Dispatch("start", default);
-        CheckFailure("FailAsync");
+        CheckFailure("FailStart");
         Assert.Equal("ab", await _processor.ExpandAsync("a{service}b"));
         CheckFailure("FailAsync");
         await Dispatch("timer", default);
@@ -314,28 +338,74 @@ public sealed class ModuleExecutionTests : IDisposable {
 
     [Fact]
     public async Task InvalidRuntimeInputsAndMissingReplySourceAreDiagnosedWithoutSending() {
+        Assert.Throws<InvalidOperationException>(() => _manager.Load(Bundle with {
+            EventTable = [Listener(EventType.Start, "Text")]
+        }));
         _manager.Load(Bundle with {
             MessageRuleTable = [Rule("NullResultTask", ChatScope.Both)],
-            EventTable = [Listener(AllType.GroupRecall, "Recall"), Listener(AllType.Start, "Text")],
-            InnerServiceTable = [Inner("NullResultTask")],
+            InlineTable = [Inner("NullResultTask")],
             TimerTable = [Schedule("NullTask")]
         });
         await Dispatch("group", default);
-        await Dispatch("start", default);
-        await _events.HandleEvent(AllType.GroupRecall, new FriendRecallNotice());
-        await _events.HandleEvent(AllType.GroupRecall);
+        await Assert.ThrowsAsync<ArgumentException>(() => _events.HandleEvent(EventType.MessageReceived).AsTask());
+        await Assert.ThrowsAsync<ArgumentException>(() => _events.HandleEvent(EventType.Start, TestMessages.Group()).AsTask());
         Assert.Equal("", await _processor.ExpandAsync("{service}"));
         await Dispatch("timer", default);
-        Assert.Equal(6, _errors.Count);
-        Assert.All(_errors, item => Assert.IsType<InvalidOperationException>(item.Error));
-        Assert.Contains("null Task", _errors[0].Error.Message);
-        Assert.Contains("消息来源", _errors[1].Error.Message);
-        Assert.Contains("GroupRecallNotice", _errors[2].Error.Message);
-        Assert.Contains("FriendRecallNotice", _errors[2].Error.Message);
-        Assert.Contains("null", _errors[3].Error.Message);
-        Assert.Contains("null Task", _errors[4].Error.Message);
-        Assert.Contains("null Task", _errors[5].Error.Message);
+        Assert.Equal(3, _errors.Count);
+        Assert.All(_errors, item => Assert.Contains("null Task", item.Error.Message));
         await _sender.DrainOnceAsync(applyDelay: false);
         Assert.Empty(_client.Sent);
+    }
+
+    [Fact]
+    public async Task StartupBatchWithoutExplicitTargetsNeverPartiallyEnqueues() {
+        _manager.Load(Bundle with { EventTable = [Listener(EventType.Start, "MissingTarget")] });
+        await Dispatch("start", default);
+        Assert.Contains("指定目标", Assert.Single(_errors).Error.Message);
+        await _sender.DrainOnceAsync(false);
+        Assert.Empty(_client.Sent);
+    }
+
+    [Fact]
+    public async Task SchedulesCanReturnExplicitActionsAndShareAMethodWithStartup() {
+        _manager.Load(Bundle with {
+            TimerTable = [Schedule("ScheduledSend"), Schedule("ScheduledBatch")],
+            EventTable = [Listener(EventType.Start, "ScheduledBatch")]
+        });
+        await Dispatch("start", default);
+        var pending = Dispatch("timer", default);
+        Assert.False(pending.IsCompleted);
+        _state.Release.SetResult();
+        await pending;
+        await _sender.DrainOnceAsync(false);
+        Assert.Equal(["first", "second", "morning", "first", "second"], _client.Sent.Select(send => send.Text));
+        Assert.Empty(_errors);
+    }
+
+    [Theory]
+    [InlineData("MissingTarget", typeof(InvalidOperationException))]
+    [InlineData("Unsupported", typeof(NotSupportedException))]
+    [InlineData("Mixed", typeof(NotSupportedException))]
+    public async Task InvalidActionBatchesFailBeforeEnqueueAndDoNotBlockNextSchedule(string method, Type error) {
+        _manager.Load(Bundle with { TimerTable = [Schedule(method), Schedule("ScheduledBatch")] });
+        await Dispatch("timer", default);
+        Assert.IsType(error, Assert.Single(_errors).Error);
+        await _sender.DrainOnceAsync(false);
+        Assert.Equal(["first", "second"], _client.Sent.Select(send => send.Text));
+    }
+
+    [Fact]
+    public async Task AsynchronousListenerCompletesBeforeMatchingTheSameMessage() {
+        _manager.Load(Bundle);
+        var logger = InterfaceStub.Create<IRumLogger>((_, _) => null);
+        Assert.True(RuntimeEnv.TryCreate(_temp.Root, new AppSetting(), out var env, out _));
+        using var receiver = new PostReceiver(env!, _events, _match, _executor, logger);
+        var pending = receiver.DispatchAsync(TestMessages.Group("command"));
+        Assert.Equal(["listener"], _state.Calls);
+        _state.Release.SetResult();
+        await pending;
+        Assert.Equal(["listener", "completed", "disposed", "group", "completed", "disposed"], _state.Calls);
+        await _sender.DrainOnceAsync(false);
+        Assert.Equal(["42", "command", "reply"], _client.Sent.Select(reply => reply.Text));
     }
 }
