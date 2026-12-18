@@ -31,13 +31,4 @@ public sealed record EventBinding {
         get => Handler.Activator;
         init => Handler = new ModuleMethod<CompiledHandler>(DeclaringType, Method, value);
     }
-
-    public void Deconstruct(out EventType EventType, out string SourceId, out Type DeclaringType,
-        out MethodInfo Method, out IModuleActivator Activator) {
-        EventType = this.EventType;
-        SourceId = this.SourceId;
-        DeclaringType = this.DeclaringType;
-        Method = this.Method;
-        Activator = this.Activator;
-    }
 }

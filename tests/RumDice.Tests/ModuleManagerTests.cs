@@ -148,27 +148,15 @@ public sealed class ModuleManagerTests {
     }
 
     [Fact]
-    public void RuleConstructorsAndDeconstructionPreserveThePublicContract() {
+    public void MessageRuleUsesDefaultMatchingOptions() {
         using var f = new RoutingFixture();
-        var bundle = f.Bundle;
-        var inline = bundle.InlineTable[0];
-        var (prefix, source, module, method, activator) = inline;
-        Assert.Equal(inline, new InlineRule(Prefix: prefix, SourceId: source, DeclaringType: module,
-            Method: method, Activator: activator));
+        var rule = f.Bundle.MessageRuleTable[0];
+        var message = new MessageRule(rule.SourceId, rule.DeclaringType, rule.Method, rule.Activator,
+            rule.Priority, rule.Scope, MessageMatchType.Exact, ["echo"]);
 
-        var message = new MessageRule(source, module, method, activator, 3, ChatScope.Both,
-            MessageMatchType.Exact, ["echo"]);
-        var (id, type, callback, factory, priority, scope, match, patterns, sensitive, whole, timeout) = message;
-        Assert.Equal(message, new MessageRule(id, type, callback, factory, priority, scope, match, patterns));
-        Assert.False(sensitive);
-        Assert.False(whole);
-        Assert.Equal(200, timeout);
-
-        var (eventType, eventSource, eventModule, listener, eventActivator) = bundle.EventTable[0];
-        Assert.Equal(bundle.EventTable[0], new EventBinding(eventType, eventSource, eventModule, listener, eventActivator));
-        var (timerSource, timerModule, tick, clock, seconds, time, count, timerActivator) = bundle.TimerTable[0];
-        Assert.Equal(bundle.TimerTable[0], new TimerRule(timerSource, timerModule, tick, clock, seconds, time,
-            count, timerActivator));
+        Assert.False(message.CaseSensitive);
+        Assert.False(message.WholeWord);
+        Assert.Equal(200, message.TimeoutMs);
     }
 
     [Fact]

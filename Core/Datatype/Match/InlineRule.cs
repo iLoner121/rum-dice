@@ -31,13 +31,4 @@ public sealed record InlineRule {
         get => Handler.Activator;
         init => Handler = new ModuleMethod<CompiledInline>(DeclaringType, Method, value);
     }
-
-    public void Deconstruct(out string Prefix, out string SourceId, out Type DeclaringType,
-        out MethodInfo Method, out IModuleActivator Activator) {
-        Prefix = this.Prefix;
-        SourceId = this.SourceId;
-        DeclaringType = this.DeclaringType;
-        Method = this.Method;
-        Activator = this.Activator;
-    }
 }

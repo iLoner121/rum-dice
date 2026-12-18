@@ -15,11 +15,6 @@ internal sealed record LaunchConfiguration {
         this.Env = Env;
     }
 
-    public void Deconstruct(out string ConfigPath, out RuntimeEnv Env) {
-        ConfigPath = this.ConfigPath;
-        Env = this.Env;
-    }
-
     public static LaunchConfiguration Load(string path, bool run) {
         JObject json;
         using (var reader = new StreamReader(path))

@@ -40,17 +40,4 @@ public sealed record TimerRule {
     /// <summary>校验定时方法并绑定到指定来源的激活器。</summary>
     internal ModuleMethod<CompiledHandler> Bind(string sourceId, IModuleActivator activator) =>
         Handler.Bind(activator, ModuleMethodInvoker.CompileHandler(sourceId, DeclaringType, Method, null));
-
-    public void Deconstruct(out string SourceId, out Type DeclaringType, out MethodInfo Method,
-        out bool IsClock, out long IntervalSeconds, out string? ClockTime, out int RepeatCount,
-        out IModuleActivator Activator) {
-        SourceId = this.SourceId;
-        DeclaringType = this.DeclaringType;
-        Method = this.Method;
-        IsClock = this.IsClock;
-        IntervalSeconds = this.IntervalSeconds;
-        ClockTime = this.ClockTime;
-        RepeatCount = this.RepeatCount;
-        Activator = this.Activator;
-    }
 }

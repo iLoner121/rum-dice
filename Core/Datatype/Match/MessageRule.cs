@@ -45,21 +45,4 @@ public sealed record MessageRule {
         get => Handler.Activator;
         init => Handler = new ModuleMethod<CompiledHandler>(DeclaringType, Method, value);
     }
-
-    public void Deconstruct(out string SourceId, out Type DeclaringType, out MethodInfo Method,
-        out IModuleActivator Activator, out int Priority, out ChatScope Scope, out MessageMatchType Type,
-        out ImmutableArray<string> PatternTable, out bool CaseSensitive, out bool WholeWord,
-        out int TimeoutMs) {
-        SourceId = this.SourceId;
-        DeclaringType = this.DeclaringType;
-        Method = this.Method;
-        Activator = this.Activator;
-        Priority = this.Priority;
-        Scope = this.Scope;
-        Type = this.Type;
-        PatternTable = this.PatternTable;
-        CaseSensitive = this.CaseSensitive;
-        WholeWord = this.WholeWord;
-        TimeoutMs = this.TimeoutMs;
-    }
 }

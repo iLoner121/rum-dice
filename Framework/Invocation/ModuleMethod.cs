@@ -16,12 +16,6 @@ internal sealed record ModuleMethod<TInvoker> where TInvoker : Delegate {
         this.Activator = Activator;
     }
 
-    public void Deconstruct(out Type DeclaringType, out MethodInfo Method, out IModuleActivator Activator) {
-        DeclaringType = this.DeclaringType;
-        Method = this.Method;
-        Activator = this.Activator;
-    }
-
     /// <summary>返回绑定后的副本，避免重载影响正在执行的调用。</summary>
     internal ModuleMethod<TInvoker> Bind(IModuleActivator activator, TInvoker invoker) =>
         this with { Activator = activator, Compiled = invoker };
