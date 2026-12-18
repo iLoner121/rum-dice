@@ -36,25 +36,68 @@ public sealed class ArchitectureGuardTests {
         }
     }
 
-    [Fact]
-    public void TopLevelTypesUseSeparateMatchingFiles() {
+    private static IEnumerable<(string Path, string Source)> ProjectSources() {
         string root = FindCodeRoot();
         var files = new[] { "Framework", "Core", "Module", "Test", "tests/RumDice.Tests" }
             .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(root, folder), "*.cs", SearchOption.AllDirectories))
             .Concat(Directory.EnumerateFiles(root, "*.cs"));
-        var violations = new List<string>();
         foreach (string file in files) {
             string path = Path.GetRelativePath(root, file);
             if (path.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj"))
                 continue;
 
-            string source = File.ReadAllText(file);
-            if (!MatchesTypeFile(Path.GetFileNameWithoutExtension(file), source))
+            yield return (path, File.ReadAllText(file));
+        }
+    }
+
+    [Fact]
+    public void TopLevelTypesUseSeparateMatchingFiles() {
+        var violations = new List<string>();
+        foreach (var (path, source) in ProjectSources()) {
+            if (!MatchesTypeFile(Path.GetFileNameWithoutExtension(path), source))
                 violations.Add($"{path} → {string.Join(", ", TopLevelNames(source))}");
         }
         if (violations.Count > 0)
             Assert.Fail(string.Join(Environment.NewLine, violations));
     }
+
+    [Fact]
+    public void PositionalRecordsKeepInstanceDataInTheParameterList() {
+        var violations = new List<string>();
+        foreach (var (path, source) in ProjectSources()) {
+            foreach (string name in ComplexPositionalRecords(source))
+                violations.Add($"{path} → {name} 应显式声明构造函数和属性");
+        }
+        if (violations.Count > 0)
+            Assert.Fail(string.Join(Environment.NewLine, violations));
+    }
+
+    private static IEnumerable<string> ComplexPositionalRecords(string source) {
+        var root = CSharpSyntaxTree.ParseText(source).GetRoot();
+        foreach (var recordType in root.DescendantNodes().OfType<RecordDeclarationSyntax>()) {
+            if (recordType.ParameterList is null)
+                continue;
+            foreach (var member in recordType.Members) {
+                if (member.Modifiers.Any(SyntaxKind.StaticKeyword) || member.Modifiers.Any(SyntaxKind.ConstKeyword))
+                    continue;
+                if (member is BaseFieldDeclarationSyntax or BasePropertyDeclarationSyntax or ConstructorDeclarationSyntax) {
+                    yield return recordType.Identifier.ValueText;
+                    break;
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("record Data(int Id); record struct Key(int Value);", "")]
+    [InlineData("record Entry(int Id) { public static Entry Default => new(0); }", "")]
+    [InlineData("record Entry { public int Id { get; init; } }", "")]
+    [InlineData("record Entry(int Id) { public int Id { get; init; } = Math.Abs(Id); }", "Entry")]
+    [InlineData("record Entry(int Id) { public Entry() : this(0) { } }", "Entry")]
+    [InlineData("class Outer { record struct Item(int Id) { private int count; } }", "Item")]
+    [InlineData("record Rule(string Id) { public string Name => Id; }", "Rule")]
+    public void RecordGuardDistinguishesDataFromCustomInitialization(string source, string expected) =>
+        Assert.Equal(expected, string.Join(",", ComplexPositionalRecords(source)));
 
     private static bool MatchesTypeFile(string name, string source) {
         var declarations = TopLevelNames(source).ToArray();

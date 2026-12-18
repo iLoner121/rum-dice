@@ -114,13 +114,15 @@ public static class ModuleScanner {
                         Add(MessageMatchType.Regex, [regex.Pattern], regex.CaseSensitive, timeout: regex.TimeoutMs);
                         break;
                     case InlineAttribute inner:
-                        _inlineTable.Add(new(inner.Prefix, sourceId, type, method, DIModuleActivator.Default));
+                        _inlineTable.Add(new InlineRule(inner.Prefix, sourceId, type, method,
+                            DIModuleActivator.Default));
                         break;
                     case EventListenerAttribute listener:
-                        _eventTable.Add(new(listener.EventType, sourceId, type, method, DIModuleActivator.Default));
+                        _eventTable.Add(new EventBinding(listener.EventType, sourceId, type, method,
+                            DIModuleActivator.Default));
                         break;
                     case ScheduleAttribute schedule:
-                        _timerTable.Add(new(sourceId, type, method, schedule.IsClock, schedule.IntervalSeconds,
+                        _timerTable.Add(new TimerRule(sourceId, type, method, schedule.IsClock, schedule.IntervalSeconds,
                             schedule.ClockTime, schedule.RepeatCount, DIModuleActivator.Default));
                         break;
                 }
@@ -128,8 +130,8 @@ public static class ModuleScanner {
 
             void Add(MessageMatchType matchType, ImmutableArray<string> patterns, bool sensitive,
                 bool wholeWord = false, int timeout = 200) =>
-                _messageTable.Add(new(sourceId, type, method, DIModuleActivator.Default, priority, scope, matchType, patterns,
-                    sensitive, wholeWord, timeout));
+                _messageTable.Add(new MessageRule(sourceId, type, method, DIModuleActivator.Default,
+                    priority, scope, matchType, patterns, sensitive, wholeWord, timeout));
         }
     }
 }

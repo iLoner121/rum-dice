@@ -4,9 +4,21 @@ using RumDice.Framework;
 
 namespace RumDice.Core.Startup;
 
-internal sealed record LaunchConfiguration(string ConfigPath, RuntimeEnv Env) {
+internal sealed record LaunchConfiguration {
+    public string ConfigPath { get; init; }
+    public RuntimeEnv Env { get; init; }
     public AppSetting Settings => Env.Setting;
     public string RootDirectory => Env.RootDir;
+
+    public LaunchConfiguration(string ConfigPath, RuntimeEnv Env) {
+        this.ConfigPath = ConfigPath;
+        this.Env = Env;
+    }
+
+    public void Deconstruct(out string ConfigPath, out RuntimeEnv Env) {
+        ConfigPath = this.ConfigPath;
+        Env = this.Env;
+    }
 
     public static LaunchConfiguration Load(string path, bool run) {
         JObject json;

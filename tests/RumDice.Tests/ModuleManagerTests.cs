@@ -125,6 +125,53 @@ public sealed class ModuleManagerTests {
     }
 
     [Fact]
+    public void RuleCopiesKeepBindingsOnlyWhileTheMethodDeclarationIsUnchanged() {
+        using var f = new RoutingFixture();
+        var bound = ModuleSource.Prepare(f.Bundle, DIModuleActivator.Default).Bundle;
+        var inline = bound.InlineTable.Single(rule => rule.Prefix == "roll");
+        var alias = inline with { Prefix = "alias" };
+        Assert.Same(inline.Handler, alias.Handler);
+
+        var draw = typeof(EchoModule).GetMethod(nameof(EchoModule.Draw))!;
+        var edited = inline with { Method = draw };
+        Assert.False(edited.Handler.IsBound);
+        Assert.Same(draw, edited.Method);
+        Assert.True(inline.Handler.IsBound);
+        Assert.Equal(nameof(EchoModule.Roll), inline.Method.Name);
+
+        var listener = bound.EventTable[0] with { DeclaringType = typeof(object) };
+        var timer = bound.TimerTable[0] with { Activator = new CountingActivator() };
+        Assert.False(listener.Handler.IsBound);
+        Assert.False(timer.Handler.IsBound);
+        Assert.True(bound.EventTable[0].Handler.IsBound);
+        Assert.True(bound.TimerTable[0].Handler.IsBound);
+    }
+
+    [Fact]
+    public void RuleConstructorsAndDeconstructionPreserveThePublicContract() {
+        using var f = new RoutingFixture();
+        var bundle = f.Bundle;
+        var inline = bundle.InlineTable[0];
+        var (prefix, source, module, method, activator) = inline;
+        Assert.Equal(inline, new InlineRule(Prefix: prefix, SourceId: source, DeclaringType: module,
+            Method: method, Activator: activator));
+
+        var message = new MessageRule(source, module, method, activator, 3, ChatScope.Both,
+            MessageMatchType.Exact, ["echo"]);
+        var (id, type, callback, factory, priority, scope, match, patterns, sensitive, whole, timeout) = message;
+        Assert.Equal(message, new MessageRule(id, type, callback, factory, priority, scope, match, patterns));
+        Assert.False(sensitive);
+        Assert.False(whole);
+        Assert.Equal(200, timeout);
+
+        var (eventType, eventSource, eventModule, listener, eventActivator) = bundle.EventTable[0];
+        Assert.Equal(bundle.EventTable[0], new EventBinding(eventType, eventSource, eventModule, listener, eventActivator));
+        var (timerSource, timerModule, tick, clock, seconds, time, count, timerActivator) = bundle.TimerTable[0];
+        Assert.Equal(bundle.TimerTable[0], new TimerRule(timerSource, timerModule, tick, clock, seconds, time,
+            count, timerActivator));
+    }
+
+    [Fact]
     public async Task HandwrittenSourcesSortHandlersOnceAndKeepSameMethodDeclarationOrder() {
         using var f = new RoutingFixture();
         var echo = f.Rule("go", MessageMatchType.Contains);
