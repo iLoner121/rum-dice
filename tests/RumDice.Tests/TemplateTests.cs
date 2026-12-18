@@ -23,8 +23,7 @@ public sealed class TemplateTests {
 
                 var returnWordStore = new ReturnWordStore(dataCenter, env, logger);
                 MsgTool = new MsgTool(returnWordStore, logger);
-            }
-            catch {
+            } catch {
                 Dispose();
                 throw;
             }
@@ -52,12 +51,10 @@ public sealed class TemplateTests {
     }
 
     [Fact]
-    public void ReplyKeepsGroupPlatformAndDestination() {
-        var post = new GroupMsg { MsgType = MsgType.Group, BotType = BotType.QQbot, GroupID = 42 };
-        var send = MsgHelper.MakeSend("reply", post);
-        Assert.IsType<OneBotSend>(send);
-        Assert.Equal("reply", send.Msg);
-        Assert.Equal(42L, send.GroupID);
-        Assert.Equal(BotType.QQbot, send.BotType);
+    public void CommandPrefixUsesTheOriginalTextAndPreservesArgumentCase() {
+        using var fixture = new TemplateFixture();
+        Assert.Equal("牌堆A", fixture.MsgTool.GetMsgWithoutPrefix(".DRAW  牌堆A", "draw"));
+        Assert.Equal("", fixture.MsgTool.GetMsgWithoutPrefix("not a command", "draw"));
+        Assert.Equal("", fixture.MsgTool.GetMsgWithoutPrefix(".draw", "draw"));
     }
 }

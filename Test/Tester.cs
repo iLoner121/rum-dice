@@ -1,15 +1,9 @@
-﻿using RumDice.Core;
 using RumDice.Framework;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace RumDice.Test {
     public class Tester {
-        Action<Post> _handlePrivateMessage;
-        Action<Post> _handleGroupMessage;
+        Action<Post>? _handlePrivateMessage;
+        Action<Post>? _handleGroupMessage;
 
         public void SetHandlePrivateMessage(Action<Post> handlePrivateMessage) {
             _handlePrivateMessage = handlePrivateMessage;
@@ -19,57 +13,26 @@ namespace RumDice.Test {
         }
 
         public async ValueTask RunTest() {
-            var t = new GroupMsg();
-            t.Msg = "decklist 显示牌堆";
-            t.MsgType=MsgType.Group;
-            _handleGroupMessage(t);
+            ArgumentNullException.ThrowIfNull(_handleGroupMessage);
+            void SendGroup(string text) => _handleGroupMessage(new Message(
+                new Connection("qq", Platform.QQ, "1"), DateTimeOffset.UtcNow, Guid.NewGuid().ToString(),
+                new Sender("2", "tester"), ScopeChain.Single(new Scope(ScopeType.Group, "1")), text, "group", "1"));
 
-            var c = new GroupMsg();
-            c.Msg = ".CharacterList";
-            c.MsgType=MsgType.Group;
-            _handleGroupMessage(c);
-
-            for(int i = 0; i < 100; i++) {
-                var post = new GroupMsg();
-                
-                switch (new Random().Next(1,6)) {
-                    case 1:
-                        post.Msg = "Echo echo测试信息" + i;
-                        break;
-                    case 2:
-                        post.Msg = ".prefixt 测试" + i;
-                        break;
-                    case 3:
-                        post.Msg = ".prefixtest 测试" + i;
-                        break;
-                    case 4:
-                        post.Msg = "replytest test" + i;
-                        break;
-                    case 5:
-                        post.Msg = "replytest";
-                        break;
-                    default:
-                        break;
-
-                }
-                post.MsgType = MsgType.Group;
-                _handleGroupMessage(post);
+            SendGroup("decklist 显示牌堆");
+            SendGroup(".CharacterList");
+            for (int i = 0; i < 100; i++) {
+                SendGroup(Random.Shared.Next(1, 6) switch {
+                    1 => "Echo echo测试信息" + i,
+                    2 => ".prefixt 测试" + i,
+                    3 => ".prefixtest 测试" + i,
+                    4 => "replytest test" + i,
+                    _ => "replytest"
+                });
             }
-            var s = new GroupMsg();
-            s.Msg = "丝莉洛德.CharacterChange";
-            s.MsgType=MsgType.Group;
-            _handleGroupMessage(s);
-            var p = new GroupMsg();
-            p.Msg = "故障机器人.CharacterChange";
-            p.MsgType=MsgType.Group;
-            _handleGroupMessage(p);
-            var q = new GroupMsg();
-            q.Msg = ".draw 蛞蝓猫的道具";
-            q.MsgType=MsgType.Group;
-            _handleGroupMessage(q);
-
-            Task.Delay(100000).Wait();
-            return;
+            SendGroup("丝莉洛德.CharacterChange");
+            SendGroup("故障机器人.CharacterChange");
+            SendGroup(".draw 蛞蝓猫的道具");
+            await Task.Delay(100000);
         }
     }
 }

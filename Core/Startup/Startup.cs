@@ -85,6 +85,8 @@ public class Startup {
                 services.AddSingleton<ReturnWordStore>();
                 services.AddSingleton<IMsgTool, MsgTool>();
                 services.AddSingleton<MatchCenter>();
+                services.AddSingleton<ActionExecutor>();
+                services.AddSingleton<ModuleExecutor>();
                 services.AddSingleton<EventManager>();
                 services.AddSingleton<ModuleManager>();
                 services.AddRumModules([typeof(Startup).Assembly]);
@@ -93,7 +95,7 @@ public class Startup {
                 services.AddSingleton<MessageProcessor>();
                 services.AddSingleton<MessageSender>();
                 services.AddSingleton<IMessageSender>(provider => provider.GetRequiredService<MessageSender>());
-                services.AddSingleton<MessageReceiver>();
+                services.AddSingleton<PostReceiver>();
                 services.AddSingleton<IRumTimer, RumTimer>();
                 services.AddHostedService<Initializer>();
                 configure?.Invoke(services);

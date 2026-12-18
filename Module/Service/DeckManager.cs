@@ -69,7 +69,7 @@ namespace RumDice.Module {
         /// <summary>列出公开牌堆，跳过以下划线开头的牌堆。</summary>
         [ExactMatch("deck", "牌堆")]
         [KeyWordMatch("decklist", "显示牌堆", Mode = MatchMode.Contains, WholeWord = true)]
-        public string DeckList(Post post) {
+        public string DeckList(Message message) {
             if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "牌堆出错了哦！";
             string decklist = "";
@@ -89,8 +89,8 @@ namespace RumDice.Module {
 
         /// <summary>解析抽卡命令，生成交给内置服务展开的表达式。</summary>
         [CommandMatch("draw", AllowBare = true)]
-        public string DrawCard(Post post) {
-            var msg = _msgTool.GetTextMsg(post);
+        public string DrawCard(Message message) {
+            var msg = message.Text;
             var deckname = _msgTool.GetMsgWithoutPrefix(msg, "draw");
             bool isRepeat = false;
             if(deckname.StartsWith('%')) {
@@ -109,7 +109,7 @@ namespace RumDice.Module {
         }
 
         /// <summary>按表达式中的牌堆名抽牌，返回牌面文本。</summary>
-        [InnerService("draw:")]
+        [Inline("draw:")]
         public string DrawCard(string command) {
             if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
                 return "";
@@ -131,7 +131,7 @@ namespace RumDice.Module {
 
 
         /// <summary>启动时将各牌堆合并到汇总牌堆，同名牌堆去重。</summary>
-        [EventListener(AllType.Start)]
+        [EventListener(EventType.Start)]
         public void Initialize() {
             // 牌堆地址默认值
             const string allDeckPath = "Deck/AllDeck.json";

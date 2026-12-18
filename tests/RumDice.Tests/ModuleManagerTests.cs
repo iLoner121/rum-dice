@@ -31,7 +31,7 @@ public sealed class ModuleManagerTests {
             TimerTable = [interval with { IsClock = true, ClockTime = "25:66:00" }]
         }));
         Assert.Throws<InvalidOperationException>(() => f.Manager.Reload(next with {
-            EventTable = [f.Bundle.EventTable[0] with { EventType = (AllType)999 }]
+            EventTable = [f.Bundle.EventTable[0] with { EventType = (EventType)999 }]
         }));
         Assert.Throws<RegexParseException>(() => f.Manager.Reload(f.Source("builtin", f.Rule("new"),
             f.Rule("(", MessageMatchType.Regex))));
@@ -48,13 +48,13 @@ public sealed class ModuleManagerTests {
             TimerTable = [interval with { DeclaringType = null! }]
         }));
         Assert.Throws<InvalidOperationException>(() => f.Manager.Load(f.Source("dup") with {
-            InnerServiceTable = [f.Bundle.InnerServiceTable[0] with { Prefix = "DRAW:" }]
+            InlineTable = [f.Bundle.InlineTable[0] with { Prefix = "DRAW:" }]
         }));
 
         Assert.Equal(["builtin"], f.Manager.LoadedSourceTable);
         Assert.False(f.Match.TryMatchMessage("new", out _));
-        await f.Events.HandleGroupMessage(new GroupMsg { Msg = "echo" });
-        await f.Events.HandleEvent(AllType.Start, new Post());
+        await f.Dispatch(TestMessages.Group("echo"));
+        await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["pong", "pong", "greeting"], f.Sender.Sent.Select(s => s.Text));
         Assert.Equal("value(draw:x)", f.Processor.Expand("{draw:x}"));
         f.Timer.RunDue(DateTimeOffset.Now.AddMinutes(3));
@@ -72,18 +72,18 @@ public sealed class ModuleManagerTests {
         };
         var second = f.Source("second", f.Rule("win", MessageMatchType.Contains)) with {
             EventTable = [f.Bundle.EventTable.First(e => e.Method.Name == nameof(EchoModule.Greet) &&
-                e.EventType == AllType.Start)]
+                e.EventType == EventType.MessageReceived)]
         };
         Assert.False(f.Manager.Unload("first"));
         Assert.Throws<InvalidOperationException>(() => f.Manager.Reload(first));
         f.Manager.Load(first);
         Assert.Throws<InvalidOperationException>(() => f.Manager.Load(first));
         f.Manager.Load(second);
-        await f.Events.HandleEvent(AllType.Start, new Post());
+        await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         f.Manager.Reload(first with { EventTable = [] });
         Assert.True(f.Match.TryMatchMessage("win", out var match));
         Assert.Equal("first", match.Rule.SourceId);
-        await f.Events.HandleEvent(AllType.Start, new Post());
+        await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["pong", "greeting", "greeting"], f.Sender.Sent.Select(item => item.Text));
         Assert.True(f.Manager.Unload("first"));
         Assert.True(f.Match.TryMatchMessage("win", out match));
@@ -96,7 +96,7 @@ public sealed class ModuleManagerTests {
         Assert.True(f.Manager.Unload("first"));
         Assert.True(f.Manager.Unload("second"));
         Assert.False(f.Match.TryMatchMessage("win", out _));
-        await f.Events.HandleEvent(AllType.Start, new Post());
+        await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(3, f.Sender.Sent.Count);
     }
 
@@ -107,21 +107,56 @@ public sealed class ModuleManagerTests {
         var prepared = ModuleSource.Prepare(raw, DIModuleActivator.Default).Bundle;
 
         Assert.All(raw.MessageRuleTable, rule => Assert.False(rule.Handler.IsBound));
-        Assert.All(raw.InnerServiceTable, rule => Assert.False(rule.Handler.IsBound));
+        Assert.All(raw.InlineTable, rule => Assert.False(rule.Handler.IsBound));
         Assert.All(raw.EventTable, rule => Assert.False(rule.Handler.IsBound));
         Assert.All(raw.TimerTable, rule => Assert.False(rule.Handler.IsBound));
         Assert.All(prepared.MessageRuleTable, rule => Assert.True(rule.Handler.IsBound));
-        Assert.All(prepared.InnerServiceTable, rule => Assert.True(rule.Handler.IsBound));
+        Assert.All(prepared.InlineTable, rule => Assert.True(rule.Handler.IsBound));
         Assert.All(prepared.EventTable, rule => Assert.True(rule.Handler.IsBound));
         Assert.All(prepared.TimerTable, rule => Assert.True(rule.Handler.IsBound));
 
         Assert.Equal(raw.MessageRuleTable, prepared.MessageRuleTable);
-        Assert.Equal(raw.InnerServiceTable, prepared.InnerServiceTable);
+        Assert.Equal(raw.InlineTable, prepared.InlineTable);
         Assert.Equal(raw.EventTable, prepared.EventTable);
         Assert.Equal(raw.TimerTable, prepared.TimerTable);
         Assert.Equal(raw.MessageRuleTable[0].GetHashCode(), prepared.MessageRuleTable[0].GetHashCode());
         var timer = prepared.TimerTable[0];
         Assert.Same(timer.Handler, f.Timer.PrepareSchedules([timer]).Single().Handler);
+    }
+
+    [Fact]
+    public void RuleCopiesKeepBindingsOnlyWhileTheMethodDeclarationIsUnchanged() {
+        using var f = new RoutingFixture();
+        var bound = ModuleSource.Prepare(f.Bundle, DIModuleActivator.Default).Bundle;
+        var inline = bound.InlineTable.Single(rule => rule.Prefix == "roll");
+        var alias = inline with { Prefix = "alias" };
+        Assert.Same(inline.Handler, alias.Handler);
+
+        var draw = typeof(EchoModule).GetMethod(nameof(EchoModule.Draw))!;
+        var edited = inline with { Method = draw };
+        Assert.False(edited.Handler.IsBound);
+        Assert.Same(draw, edited.Method);
+        Assert.True(inline.Handler.IsBound);
+        Assert.Equal(nameof(EchoModule.Roll), inline.Method.Name);
+
+        var listener = bound.EventTable[0] with { DeclaringType = typeof(object) };
+        var timer = bound.TimerTable[0] with { Activator = new CountingActivator() };
+        Assert.False(listener.Handler.IsBound);
+        Assert.False(timer.Handler.IsBound);
+        Assert.True(bound.EventTable[0].Handler.IsBound);
+        Assert.True(bound.TimerTable[0].Handler.IsBound);
+    }
+
+    [Fact]
+    public void MessageRuleUsesDefaultMatchingOptions() {
+        using var f = new RoutingFixture();
+        var rule = f.Bundle.MessageRuleTable[0];
+        var message = new MessageRule(rule.SourceId, rule.DeclaringType, rule.Method, rule.Activator,
+            rule.Priority, rule.Scope, MessageMatchType.Exact, ["echo"]);
+
+        Assert.False(message.CaseSensitive);
+        Assert.False(message.WholeWord);
+        Assert.Equal(200, message.TimeoutMs);
     }
 
     [Fact]
@@ -131,14 +166,14 @@ public sealed class ModuleManagerTests {
         var roll = echo with { Method = typeof(EchoModule).GetMethod(nameof(EchoModule.Roll))! };
         var longer = echo with { PatternTable = ["go now"] };
         var listeners = f.Bundle.EventTable
-            .Where(binding => binding.EventType == AllType.Start)
+            .Where(binding => binding.EventType == EventType.MessageReceived)
             .OrderByDescending(binding => binding.Method.Name, StringComparer.Ordinal)
             .ToArray();
         f.Manager.Load(f.Source("ordered", roll, longer, echo) with { EventTable = listeners });
         Assert.True(f.Match.TryMatchMessage("GO NOW", out var match));
         Assert.Equal(nameof(EchoModule.Echo), match.Rule.Method.Name);
         Assert.Equal("GO NOW", match.MatchedText);
-        await f.Events.HandleEvent(AllType.Start, new Post());
+        await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["pong", "greeting"], f.Sender.Sent.Select(s => s.Text));
     }
 
@@ -152,12 +187,12 @@ public sealed class ModuleManagerTests {
         Assert.True(f.Match.TryMatchMessage("roll", out var bare));
         Assert.Same(command.Rule.Handler, bare.Rule.Handler);
         Assert.Same(first, bare.Rule.Handler.Activator);
-        Assert.True(f.Match.TryMatchInnerService("draw:x", out var inner));
+        Assert.True(f.Match.TryMatchInline("draw:x", out var inner));
 
         f.Manager.Load(f.Source("other"));
         Assert.True(f.Match.TryMatchMessage(".r", out var same));
         Assert.Same(command.Rule.Handler, same.Rule.Handler);
-        Assert.True(f.Match.TryMatchInnerService("draw:x", out var sameInner));
+        Assert.True(f.Match.TryMatchInline("draw:x", out var sameInner));
         Assert.Same(inner.Handler, sameInner.Handler);
 
         var edited = command.Rule with { Method = typeof(EchoModule).GetMethod(nameof(EchoModule.Echo))! };
@@ -166,7 +201,7 @@ public sealed class ModuleManagerTests {
         Assert.True(f.Match.TryMatchMessage(".r", out var changed));
         Assert.Same(second, changed.Rule.Activator);
         Assert.Same(first, command.Rule.Activator);
-        await f.Events.HandleGroupMessage(new GroupMsg { Msg = ".r" });
+        await f.Dispatch(TestMessages.Group(".r"));
         Assert.Equal("pong", Assert.Single(f.Sender.Sent).Text);
         Assert.Equal(0, first.Resolutions);
         Assert.Equal(1, second.Resolutions);
@@ -209,24 +244,24 @@ public sealed class ModuleManagerTests {
         }));
         Assert.Equal(2, original.Rule.Priority);
         using var module = new EchoModule(f.Log);
-        var reply = await original.Rule.Handler.Invoker(module, new GroupMsg(), default);
-        Assert.Equal("pong", reply.Text);
+        var reply = await original.Rule.Handler.Invoker(module, TestMessages.Group(), default);
+        Assert.Equal("pong", Assert.IsType<Send>(Assert.Single(reply)).Text);
         Assert.False(f.Match.TryMatchMessage("go", out _));
         Assert.True(f.Match.TryMatchMessage("new", out var next));
         Assert.Equal(int.MaxValue, next.Rule.Priority);
-        var nextReply = await next.Rule.Handler.Invoker(module, new GroupMsg(), default);
-        Assert.Equal("rolled", nextReply.Text);
+        var nextReply = await next.Rule.Handler.Invoker(module, TestMessages.Group(), default);
+        Assert.Equal("rolled", Assert.IsType<Send>(Assert.Single(nextReply)).Text);
     }
 
     [Fact]
     public async Task ReadersSeeOnlyCompleteRulesDuringConcurrentReloads() {
         using var f = new RoutingFixture();
-        var inner = f.Bundle.InnerServiceTable[0];
+        var inner = f.Bundle.InlineTable[0];
         var first = f.Source("live", f.Rule("go", priority: 1)) with {
-            InnerServiceTable = [inner with { Prefix = "draw:" }]
+            InlineTable = [inner with { Prefix = "draw:" }]
         };
         var second = f.Source("live", f.Rule("g", MessageMatchType.Prefix, priority: 2)) with {
-            InnerServiceTable = [inner with { Prefix = "draw:card" }]
+            InlineTable = [inner with { Prefix = "draw:card" }]
         };
         f.Manager.Load(first);
 
@@ -249,7 +284,7 @@ public sealed class ModuleManagerTests {
                 Assert.True((match.Rule.Priority, match.Rule.Type, match.MatchedText) is
                     (1, MessageMatchType.Exact, "GO") or (2, MessageMatchType.Prefix, "G"));
                 // 两次调用之间可以发布新快照，各自必须命中完整的规则。
-                Assert.True(f.Match.TryMatchInnerService("draw:card", out var service));
+                Assert.True(f.Match.TryMatchInline("draw:card", out var service));
                 Assert.True(service.Prefix is "draw:" or "draw:card");
                 Assert.Equal("live", service.SourceId);
             }
@@ -267,7 +302,7 @@ public sealed class ModuleManagerTests {
         var interval = f.Bundle.TimerTable.Single(t => !t.IsClock);
         var scheduled = f.Source("schedule") with { TimerTable = [interval] };
         int callbacks = 0;
-        f.Timer.SetTimer(_ => callbacks++, 1, 4);
+        f.Timer.SetTimer(() => callbacks++, 1, 4);
         f.Manager.Load(scheduled);
         var now = DateTimeOffset.Now.AddMinutes(2);
         f.Timer.RunDue(now);
@@ -295,7 +330,7 @@ public sealed class ModuleManagerTests {
         Assert.True(prepared[1].LastRunTimestamp > 0);
         f.Manager.Load(f.Source("clock") with { TimerTable = [clock] });
         int callbacks = 0;
-        f.Timer.SetTimer(_ => callbacks++, "18:30:15", 2);
+        f.Timer.SetTimer(() => callbacks++, "18:30:15", 2);
         var now = new DateTimeOffset(2030, 10, 15, 18, 30, 15, TimeSpan.Zero);
         f.Timer.RunDue(now.AddSeconds(-1));
         Assert.Empty(f.Log.Calls);
@@ -306,7 +341,7 @@ public sealed class ModuleManagerTests {
         Assert.Equal(2, callbacks);
         Assert.Equal(["tick"], f.Log.Calls);
         Assert.Equal(1, f.Log.Disposed);
-        Assert.Throws<ArgumentException>(() => f.Timer.SetTimer(_ => { }, "bad time"));
-        Assert.Throws<ArgumentOutOfRangeException>(() => f.Timer.SetTimer(_ => { }, 0));
+        Assert.Throws<ArgumentException>(() => f.Timer.SetTimer(() => { }, "bad time"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => f.Timer.SetTimer(() => { }, 0));
     }
 }

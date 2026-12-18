@@ -47,23 +47,8 @@ public class MsgTool : IMsgTool {
         return returnWord;
     }
 
-    public MsgType GetMsgType(Post post) => MsgHelper.GetMsgType(post);
-
-    public string GetMsgWithoutPrefix(Post post, string prefix) => MsgHelper.GetMsgWithoutPrefix(post, prefix);
-
-    public string GetMsgWithoutPrefix(string msg, string prefix) => MsgHelper.GetMsgWithoutPrefix(msg, prefix);
-
-    public string GetTextMsg(Post post) => MsgHelper.GetTextMsg(post);
-
-    public Send MakeSend(string msg, Post post, KookMsgType type = KookMsgType.Code) => MsgHelper.MakeSend(msg, post, type);
-
-    public List<Send> MakeSend(List<string> msgs, Post post, KookMsgType type = KookMsgType.Code) => MsgHelper.MakeSend(msgs, post, type);
-
-    public List<Send> MakeSend(List<string> msgs, Send send) => MsgHelper.MakeSend(msgs, send);
-
-    public Send MakeSend(string msg, Send send) => MsgHelper.MakeSend(msg, send);
-
-    public Send SetBotType(Post post, Send send) => MsgHelper.SetBotType(post, send);
-
-    public Send SetBotType(Send oldSend, Send send) => MsgHelper.SetBotType(oldSend, send);
+    public string GetMsgWithoutPrefix(string msg, string prefix) {
+        int index = msg.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        return index < 0 ? string.Empty : msg[(index + prefix.Length)..].TrimStart(' ');
+    }
 }

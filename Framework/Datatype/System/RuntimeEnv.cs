@@ -1,12 +1,5 @@
 namespace RumDice.Framework;
 
-public enum RuntimeEnvError {
-    None = 0,
-    InvalidRootDir = 1,
-    InvalidRepositoryRoot = 2,
-    InvalidLogDir = 3
-}
-
 /// <summary>
 /// 不可变的只读运行环境上下文：统一聚合启动配置 <see cref="AppSetting"/> 与一次性校验后的运行时路径布局。
 /// </summary>

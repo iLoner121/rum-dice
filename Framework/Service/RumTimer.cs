@@ -1,10 +1,9 @@
 using System.Globalization;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace RumDice.Framework;
 
 public sealed class RumTimer(
-    IServiceScopeFactory scopeFactory,
+    ModuleExecutor executor,
     IRumLogger logger) : IRumTimer, IDisposable {
     private readonly object _syncLock = new();
     private IReadOnlyList<TimerItem> _scheduleTable = Array.Empty<TimerItem>();
@@ -39,7 +38,7 @@ public sealed class RumTimer(
     }
 
     // 校验次数和时间设置，提前解析固定时刻。
-    private static TimerItem CreateItem(TimerRule? rule, Action<Post>? action, bool isClock,
+    private static TimerItem CreateItem(TimerRule? rule, Action? action, bool isClock,
         string? clock, long interval, int count) {
         if (count != -1 && count <= 0)
             throw new ArgumentOutOfRangeException(nameof(count), "定时次数必须为正整数或 -1");
@@ -56,15 +55,15 @@ public sealed class RumTimer(
     }
 
     /// <summary>按秒设置回调间隔，次数为 -1 时不限次数。</summary>
-    public void SetTimer(Action<Post> action, long duration, int remindtime = -1) =>
+    public void SetTimer(Action action, long duration, int remindtime = -1) =>
         AddAction(action, false, null, duration, remindtime);
 
     /// <summary>在每天指定的本地时刻触发回调。</summary>
-    public void SetTimer(Action<Post> action, string clock, int remindtime = -1) =>
+    public void SetTimer(Action action, string clock, int remindtime = -1) =>
         AddAction(action, true, clock, 0, remindtime);
 
     // 单独保存手动回调，使其不受模块卸载影响。
-    private void AddAction(Action<Post> action, bool isClock, string? clock, long interval, int count) {
+    private void AddAction(Action action, bool isClock, string? clock, long interval, int count) {
         ArgumentNullException.ThrowIfNull(action);
         var item = CreateItem(null, action, isClock, clock, interval, count);
         lock (_syncLock)
@@ -146,13 +145,11 @@ public sealed class RumTimer(
     // 直接执行手动回调，模块方法则在独立作用域内调用。
     private async ValueTask InvokeItemAsync(TimerItem item, CancellationToken token) {
         if (item.Handler is not { } handler) {
-            item.Action!(new Post());
+            item.Action!();
             return;
         }
 
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var service = handler.Resolve(scope);
-        await handler.Invoker(service, null, token);
+        await executor.InvokeAsync(handler, null, token);
     }
 
     /// <summary>停止定时检查并向执行中的任务发出取消请求。</summary>

@@ -1,0 +1,28 @@
+namespace RumDice.Framework;
+
+public sealed class Message : Post {
+    public string Id { get; }
+    public Sender Sender { get; }
+    public ScopeChain ScopeChain { get; }
+    public Target Target { get; }
+    public string Text { get; }
+    public string RawText {
+        get => field ?? Text;
+        init;
+    }
+    public MessageReference? ReplyTo { get; init; }
+
+    public Message(Connection connection, DateTimeOffset timestamp, string id, Sender sender,
+        ScopeChain scopeChain, string text, string endpointType, string address) : base(connection, timestamp) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(sender);
+        ArgumentNullException.ThrowIfNull(text);
+        if (scopeChain.IsEmpty || scopeChain.Current.Type is ScopeType.Category or ScopeType.Guild)
+            throw new ArgumentException("消息必须有当前会话", nameof(scopeChain));
+        Id = id;
+        Sender = sender;
+        ScopeChain = scopeChain;
+        Text = text;
+        Target = new Target(connection.Platform, connection.Id, endpointType, address);
+    }
+}

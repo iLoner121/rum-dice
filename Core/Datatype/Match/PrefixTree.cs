@@ -1,10 +1,5 @@
 namespace RumDice.Core;
 
-internal sealed record PrefixRule(
-    string Prefix,
-    bool RequireBoundary,
-    MessageRule Rule);
-
 /// <summary>构建后只读。沿父节点回退，无需为每条消息收集或排序前缀。</summary>
 internal sealed class PrefixTree {
     private sealed class PrefixNode(

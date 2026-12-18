@@ -6,5 +6,5 @@ namespace RumDice.Framework;
 public sealed record DataFileIssue(
     string RelativePath,
     string FullPath,
-    DataFileIssueKind Kind,
+    DataFileIssueType Type,
     string Message);

@@ -13,7 +13,7 @@ public sealed class SubstituteTests {
     [Fact]
     public async Task SenderCanReturnFailureWithoutRecordingDelivery() {
         var failure = new IOException("injected send failure"); var sender = new RecordingSender { Failure = failure };
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => sender.Client.SendMessageAsync("reply", new GroupMsg()).AsTask()));
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => sender.Client.SendMessageAsync("reply", TestMessages.Group()).AsTask()));
         Assert.Empty(sender.Sent);
     }
 }
