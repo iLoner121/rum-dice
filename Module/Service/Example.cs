@@ -22,7 +22,7 @@ namespace RumDice.Module {
 
         /// <summary>提取 echo 命令后的文本，按模板生成回复。</summary>
         [CommandMatch("echo", AllowBare = true)]
-        public Send TestEcho(Message message) {
+        public Reply TestEcho(Message message) {
             string echo = _msgTool.GetMsgWithoutPrefix(message.Text, "echo");
 
             // 回复内容由词条模板配置，也可以直接返回文本。
@@ -35,7 +35,7 @@ namespace RumDice.Module {
             string word = returnWords.table["RumDice.Module.IExample.TestEcho"]["default"];
             _logger.Debug("echo", $"echo测试程序默认的返回词是：{word}");
 
-            return new Send { Text = echo };
+            return new Reply { Text = echo };
         }
 
         /// <summary>前缀命中后仅输出到控制台。</summary>
@@ -47,16 +47,16 @@ namespace RumDice.Module {
         /// <summary>用更高优先级处理与短前缀重叠的消息。</summary>
         [KeyWordMatch(".prefixtest", Mode = MatchMode.Prefix)]
         [Priority(1)]
-        public Send TestKeyWord2() {
+        public Reply TestKeyWord2() {
             var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord2的参数" });
-            return new Send { Text = msg };
+            return new Reply { Text = msg };
         }
 
         /// <summary>演示通过列表返回一批回复。</summary>
         [ExactMatch("replytest")]
-        public List<Send> TestKeyWord3() {
+        public List<Reply> TestKeyWord3() {
             var msg = _msgTool.GenerateMsg("RumDice.Module.IExample.TestKeyWord2", new List<string> { "TestKeyWord3的参数" });
-            return [new Send { Text = msg }];
+            return [new Reply { Text = msg }];
         }
 
         /// <summary>仅在群聊中响应两种标点写法。</summary>

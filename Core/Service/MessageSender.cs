@@ -10,7 +10,7 @@ public sealed class MessageSender(
     IEnumerable<IPlatformClient> platformClients,
     IRumLogger logger) : IMessageSender, IDisposable {
     private readonly FrozenDictionary<string, IPlatformClient> _clientTable = BuildClientTable(platformClients);
-    private readonly ConcurrentQueue<Send> _sendQueue = new();
+    private readonly ConcurrentQueue<Reply> _sendQueue = new();
     private readonly object _timerLock = new();
     private Timer? _sendTimer;
     private CancellationTokenSource? _timerCancellation;
@@ -29,27 +29,27 @@ public sealed class MessageSender(
 
     /// <summary>按原消息的来源生成文本回复并入队。</summary>
     public ValueTask SendMessageAsync(string text, Message source, CancellationToken cancellationToken = default) =>
-        SendMessageAsync(new Send { Text = text, Target = source.Target }, cancellationToken);
+        SendMessageAsync(new Reply { Text = text, Target = source.Target }, cancellationToken);
 
-    public async ValueTask SendMessageAsync(Send send, CancellationToken cancellationToken = default) {
+    public async ValueTask SendMessageAsync(Reply send, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(send);
-        ArgumentNullException.ThrowIfNull(send.Target, nameof(Send.Target));
+        ArgumentNullException.ThrowIfNull(send.Target, nameof(Reply.Target));
         Enqueue(await processor.ProcessAsync(send, cancellationToken), cancellationToken);
     }
 
     // 先检查整批目标，避免错误的主动发送引发模板执行或部分入队。
-    public async ValueTask SendMessageAsync(IReadOnlyList<Send> sends, CancellationToken cancellationToken = default) {
+    public async ValueTask SendMessageAsync(IReadOnlyList<Reply> sends, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(sends);
         foreach (var send in sends) {
             ArgumentNullException.ThrowIfNull(send);
-            ArgumentNullException.ThrowIfNull(send.Target, nameof(Send.Target));
+            ArgumentNullException.ThrowIfNull(send.Target, nameof(Reply.Target));
         }
         Enqueue(await processor.ProcessAsync(sends, cancellationToken), cancellationToken);
     }
 
-    private void Enqueue(List<Send> segments, CancellationToken token) {
+    private void Enqueue(List<Reply> segments, CancellationToken token) {
         token.ThrowIfCancellationRequested();
         foreach (var segment in segments)
             _sendQueue.Enqueue(segment);

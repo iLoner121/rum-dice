@@ -2,15 +2,15 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace RumDice.Framework;
 
-/// <summary>处理方法可省略目标，主动发送必须指定目标。</summary>
-public sealed record Send : BotAction {
+/// <summary>文本回复默认使用来源消息的目标，主动发送时必须指定目标。</summary>
+public sealed record Reply : BotAction {
     public required string Text { get; init; }
     public Target? Target { get; init; }
     public string? ReplyToId { get; init; }
 
-    public Send() { }
+    public Reply() { }
 
-    private Send(Send source) : base(source) {
+    private Reply(Reply source) : base(source) {
         Text = source.Text;
         Target = source.Target;
         ReplyToId = source.ReplyToId;

@@ -113,7 +113,7 @@ namespace RumDice.Core {
             }
         }
 
-        internal static Quote? BuildQuote(Send send) {
+        internal static Quote? BuildQuote(Reply send) {
             if (send.ReplyToId is not { } reply)
                 return null;
             if (reply.Length != 36 || !Guid.TryParseExact(reply, "D", out var id) || id == Guid.Empty)
@@ -125,7 +125,7 @@ namespace RumDice.Core {
             ulong.TryParse(address, NumberStyles.None, CultureInfo.InvariantCulture, out id) &&
             id.ToString(CultureInfo.InvariantCulture) == address;
 
-        public async ValueTask SendAsync(Send send, CancellationToken cancellationToken = default) {
+        public async ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             var client = _client ?? throw new InvalidOperationException("KOOK 客户端尚未启动");
             string text = $"`{send.Text}`";

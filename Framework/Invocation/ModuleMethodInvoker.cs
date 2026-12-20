@@ -139,7 +139,7 @@ internal static class ModuleMethodInvoker {
 
     // 空结果不产生动作，文本沿用消息的默认目标。
     private static async ValueTask<IReadOnlyList<BotAction>> Text(ValueTask<string> pending) =>
-        await pending is { } text ? [new Send { Text = text }] : [];
+        await pending is { } text ? [new Reply { Text = text }] : [];
 
     private static async ValueTask<IReadOnlyList<BotAction>> Single<T>(ValueTask<T> pending) where T : BotAction =>
         await pending is { } action ? [action] : [];

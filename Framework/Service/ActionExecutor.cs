@@ -7,19 +7,19 @@ public sealed class ActionExecutor(IMessageSender sender) {
         if (actions.Count == 0)
             return ValueTask.CompletedTask;
 
-        var sends = new List<Send>(actions.Count);
+        var replies = new List<Reply>(actions.Count);
         foreach (var action in actions) {
             switch (action) {
                 case null:
                     continue;
 
-                case Send send:
-                    if (send.Target is null) {
+                case Reply reply:
+                    if (reply.Target is null) {
                         if (defaultTarget is null)
                             throw new InvalidOperationException("没有消息来源，发送动作必须指定目标");
-                        send = send with { Target = defaultTarget };
+                        reply = reply with { Target = defaultTarget };
                     }
-                    sends.Add(send);
+                    replies.Add(reply);
                     break;
 
                 default:
@@ -27,6 +27,6 @@ public sealed class ActionExecutor(IMessageSender sender) {
             }
         }
 
-        return sends.Count == 0 ? ValueTask.CompletedTask : sender.SendMessageAsync(sends, token);
+        return replies.Count == 0 ? ValueTask.CompletedTask : sender.SendMessageAsync(replies, token);
     }
 }

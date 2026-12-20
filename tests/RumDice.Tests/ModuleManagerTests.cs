@@ -245,12 +245,12 @@ public sealed class ModuleManagerTests {
         Assert.Equal(2, original.Rule.Priority);
         using var module = new EchoModule(f.Log);
         var reply = await original.Rule.Handler.Invoker(module, TestMessages.Group(), default);
-        Assert.Equal("pong", Assert.IsType<Send>(Assert.Single(reply)).Text);
+        Assert.Equal("pong", Assert.IsType<Reply>(Assert.Single(reply)).Text);
         Assert.False(f.Match.TryMatchMessage("go", out _));
         Assert.True(f.Match.TryMatchMessage("new", out var next));
         Assert.Equal(int.MaxValue, next.Rule.Priority);
         var nextReply = await next.Rule.Handler.Invoker(module, TestMessages.Group(), default);
-        Assert.Equal("rolled", Assert.IsType<Send>(Assert.Single(nextReply)).Text);
+        Assert.Equal("rolled", Assert.IsType<Reply>(Assert.Single(nextReply)).Text);
     }
 
     [Fact]

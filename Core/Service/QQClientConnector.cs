@@ -13,7 +13,7 @@ namespace RumDice.Core {
         public string ConnectionId { get; init; } = Platform.QQ.ToConnectionKey();
         public bool IsEnabled => env.Setting.ServerConfig.QQbot;
 
-        public ValueTask SendAsync(Send send, CancellationToken cancellationToken = default) {
+        public ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             var session = _session ?? throw new InvalidOperationException("QQ 客户端尚未启动");
             var (address, message) = BuildMessage(send);
@@ -24,7 +24,7 @@ namespace RumDice.Core {
             return ValueTask.CompletedTask;
         }
 
-        internal static (long Address, CqMessage Message) BuildMessage(Send send) {
+        internal static (long Address, CqMessage Message) BuildMessage(Reply send) {
             var target = send.Target;
             if (target is null || target.Platform != Platform.QQ || target.EndpointType is not ("group" or "private") ||
                 !long.TryParse(target.Address, NumberStyles.None, CultureInfo.InvariantCulture, out long address) ||

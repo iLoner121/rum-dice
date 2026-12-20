@@ -33,14 +33,14 @@ public sealed class ModuleExecutionTests : IDisposable {
             return post.Text + "{split}reply";
         }
 
-        public async ValueTask<IReadOnlyList<Send>> Private(Message post, CancellationToken token) {
+        public async ValueTask<IReadOnlyList<Reply>> Private(Message post, CancellationToken token) {
             await Wait("private", token);
-            return [new Send { Text = post.Text }, new Send { Text = "reply" }];
+            return [new Reply { Text = post.Text }, new Reply { Text = "reply" }];
         }
 
-        public async Task<Send> ListenerReply(Message message, CancellationToken token) {
+        public async Task<Reply> ListenerReply(Message message, CancellationToken token) {
             await Wait("listener", token);
-            return new Send { Text = message.ScopeChain.Current.Id };
+            return new Reply { Text = message.ScopeChain.Current.Id };
         }
 
         public async ValueTask<string> Expand(string expression, CancellationToken token) {
@@ -67,7 +67,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         public ValueTask Tick(CancellationToken token) => new(Wait("tick", token));
         public Task Next(CancellationToken token) => Wait("next", token);
         public string Text() => "no source";
-        public Send[] MissingTarget() => [TestMessages.ToGroup("first"), new Send { Text = "missing" }];
+        public Reply[] MissingTarget() => [TestMessages.ToGroup("first"), new Reply { Text = "missing" }];
         public async Task<BotAction> ScheduledSend(CancellationToken token) {
             await Wait("scheduled", token);
             return TestMessages.ToGroup("morning");

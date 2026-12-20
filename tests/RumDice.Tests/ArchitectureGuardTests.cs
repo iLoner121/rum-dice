@@ -407,7 +407,7 @@ public sealed class ArchitectureGuardTests {
 
     [Fact]
     public void FrameworkMessagesAndActionsDoNotExposeSdkTypes() {
-        foreach (var type in new[] { typeof(Message), typeof(BotAction), typeof(Send), typeof(Target), typeof(Connection), typeof(IMsgTool) }) {
+        foreach (var type in new[] { typeof(Message), typeof(BotAction), typeof(Reply), typeof(Target), typeof(Connection), typeof(IMsgTool) }) {
             var exposed = type.GetMethods()
                 .SelectMany(method => method.GetParameters()
                     .Select(p => p.ParameterType)

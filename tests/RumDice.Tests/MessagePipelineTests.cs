@@ -68,7 +68,7 @@ public sealed class MessagePipelineTests : IDisposable {
         using var sender = CreateSender(qq, disabled);
         await sender.SendMessageAsync([
             TestMessages.ToGroup("absent", "missing"),
-            new Send { Text = "off", Target = new Target(Platform.Kook, "kook", "channel", "22") },
+            new Reply { Text = "off", Target = new Target(Platform.Kook, "kook", "channel", "22") },
             TestMessages.ToGroup("fail"),
             TestMessages.ToGroup("ok")
         ]);
@@ -82,7 +82,7 @@ public sealed class MessagePipelineTests : IDisposable {
     public async Task ActiveSendingRequiresATargetBeforeProcessingTheBatch() {
         var client = new RecordingPlatformClient(Platform.QQ);
         using var sender = CreateSender(client);
-        var invalid = new Send { Text = "no destination" };
+        var invalid = new Reply { Text = "no destination" };
         await Assert.ThrowsAsync<ArgumentNullException>(() => sender.SendMessageAsync(invalid).AsTask());
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
             sender.SendMessageAsync([TestMessages.ToGroup("first"), invalid]).AsTask());
@@ -162,7 +162,7 @@ public sealed class MessagePipelineTests : IDisposable {
         using var sender = CreateSender(first, second);
         await sender.SendMessageAsync("one", TestMessages.Group("in", "Bot"));
         await sender.SendMessageAsync(TestMessages.ToGroup("two", "bot"));
-        await sender.SendMessageAsync(new Send { Target = new Target(Platform.Kook, "bot", "channel", "6"), Text = "wrong" });
+        await sender.SendMessageAsync(new Reply { Target = new Target(Platform.Kook, "bot", "channel", "6"), Text = "wrong" });
         await sender.DrainOnceAsync(applyDelay: false);
         Assert.Equal("two", Assert.Single(first.Sent).Text);
         Assert.Equal("one", Assert.Single(second.Sent).Text);
@@ -173,14 +173,14 @@ public sealed class MessagePipelineTests : IDisposable {
     private sealed class Probe {
         public List<string> Calls { get; } = [];
 
-        public Send Start() {
+        public Reply Start() {
             Calls.Add("start");
-            return new Send { Text = "ready", Target = TestMessages.Direct().Target };
+            return new Reply { Text = "ready", Target = TestMessages.Direct().Target };
         }
 
-        public Send[] Forward(Message message) => [
-            new Send { Text = "default", ReplyToId = message.Id },
-            new Send { Text = "override", Target = new Target(Platform.QQ, "B", "private", "88") }
+        public Reply[] Forward(Message message) => [
+            new Reply { Text = "default", ReplyToId = message.Id },
+            new Reply { Text = "override", Target = new Target(Platform.QQ, "B", "private", "88") }
         ];
 
         public string Twice(Message message) {

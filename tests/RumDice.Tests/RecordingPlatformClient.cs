@@ -8,8 +8,8 @@ internal sealed class RecordingPlatformClient(Platform platform, bool enabled = 
     public bool IsEnabled => enabled;
     public int Starts { get; private set; }
     public Action<Post>? OnReceived { get; private set; }
-    public List<Send> Sent { get; } = [];
-    public Func<Send, ValueTask>? BeforeSend { get; init; }
+    public List<Reply> Sent { get; } = [];
+    public Func<Reply, ValueTask>? BeforeSend { get; init; }
 
     public ValueTask StartAsync(Action<Post> onReceived, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
@@ -18,7 +18,7 @@ internal sealed class RecordingPlatformClient(Platform platform, bool enabled = 
         return ValueTask.CompletedTask;
     }
 
-    public async ValueTask SendAsync(Send send, CancellationToken cancellationToken = default) {
+    public async ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
         if (BeforeSend is not null)
             await BeforeSend(send);

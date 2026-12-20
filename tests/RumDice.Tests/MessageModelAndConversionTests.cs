@@ -156,7 +156,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal("9", post.ReplyTo?.Id);
         Assert.Equal(new Target(Platform.QQ, "qq2", "group", "42"), post.Target);
         using var f = new RoutingFixture();
-        var reply = new Send { Text = "one(split)two", Target = post.Target, ReplyToId = post.Id };
+        var reply = new Reply { Text = "one(split)two", Target = post.Target, ReplyToId = post.Id };
         var segments = f.Processor.Process(reply);
         var (address, first) = QQClientConnector.BuildMessage(segments[0]);
         Assert.Equal(42, address);
@@ -228,7 +228,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal(grouped ? new Scope(ScopeType.Category, "7") : null, group.ScopeChain.Find(ScopeType.Category));
         Assert.Equal(new Target(Platform.Kook, "kook2", "channel", (ulong.MaxValue - 1).ToString()), group.Target);
         using var f = new RoutingFixture();
-        var parts = f.Processor.Process(new Send { Text = "one(split)two", Target = group.Target, ReplyToId = group.Id });
+        var parts = f.Processor.Process(new Reply { Text = "one(split)two", Target = group.Target, ReplyToId = group.Id });
         Assert.Equal(Source, KookClientConnector.BuildQuote(parts[0])?.QuotedMessageId);
         Assert.Null(KookClientConnector.BuildQuote(parts[1]));
         Assert.Empty(_warnings);
@@ -248,7 +248,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Null(post.ReplyTo);
         Assert.Equal(new Scope(ScopeType.Direct, ulong.MaxValue.ToString()), Assert.Single(post.ScopeChain));
         Assert.Equal(new Target(Platform.Kook, "kook2", "dm-chat", chat.ToString()), post.Target);
-        Assert.Equal(Source, KookClientConnector.BuildQuote(new Send { Text = "ok", Target = post.Target, ReplyToId = post.Id })?.QuotedMessageId);
+        Assert.Equal(Source, KookClientConnector.BuildQuote(new Reply { Text = "ok", Target = post.Target, ReplyToId = post.Id })?.QuotedMessageId);
     }
 
     [Fact]

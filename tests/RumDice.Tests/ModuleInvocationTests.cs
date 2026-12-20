@@ -17,18 +17,18 @@ public sealed class ModuleInvocationTests {
     [Fact]
     public async Task MessageAndEventMethodsNormalizeSyncCompletedAndSuspendedActions() {
         using var f = new RoutingFixture();
-        await Check("text", [new Send { Text = "text" }]);
+        await Check("text", [new Reply { Text = "text" }]);
         await Check<string?>(null, []);
-        await Check<Send?>(null, []);
-        await Check<List<Send>?>(null, []);
+        await Check<Reply?>(null, []);
+        await Check<List<Reply>?>(null, []);
         var send = TestMessages.ToGroup("test");
-        var kook = new Send { Text = "kook" };
+        var kook = new Reply { Text = "kook" };
         await Check(send, [send]);
         await Check<BotAction>(kook, [kook]);
-        var list = new List<Send> { send, kook };
+        var list = new List<Reply> { send, kook };
         await Check(list, list);
         await Check(list.ToArray(), list);
-        await Check<IReadOnlyList<Send>>(list, list);
+        await Check<IReadOnlyList<Reply>>(list, list);
         await Check(list.ToImmutableArray(), list);
         await Check<BotAction[]>([send, kook], list);
         await Check<IReadOnlyList<BotAction>>(list, list);
@@ -86,8 +86,8 @@ public sealed class ModuleInvocationTests {
         public int Number() => 1;
         public Task<int> TaskNumber() => Task.FromResult(1);
         public ValueTask<object> Unknown() => new(new object());
-        public IEnumerable<Send> Enumerable() => [];
-        public Send Single() => TestMessages.ToGroup("test");
+        public IEnumerable<Reply> Enumerable() => [];
+        public Reply Single() => TestMessages.ToGroup("test");
     }
 
     private static readonly Type Module = typeof(Signatures);
@@ -198,7 +198,7 @@ public sealed class ModuleInvocationTests {
         var service = new Signatures();
         var token = new CancellationToken(true);
         var result = await bound.MessageRuleTable.Single().Handler.Invoker(service, TestMessages.Group(), token);
-        var send = Assert.IsType<Send>(Assert.Single(result));
+        var send = Assert.IsType<Reply>(Assert.Single(result));
         Assert.Equal("True", send.Text);
         Assert.Equal(send.Text, await bound.InlineTable.Single().Handler.Invoker(service, "value", token));
     }
