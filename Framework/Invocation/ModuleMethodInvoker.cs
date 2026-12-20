@@ -6,22 +6,19 @@ namespace RumDice.Framework;
 
 /// <summary>注册时校验模块方法签名并编译调用委托。</summary>
 internal static class ModuleMethodInvoker {
-    /// <summary>将消息和事件方法编译为返回 HandlerReply 的委托。</summary>
+    /// <summary>消息、监听和定时方法统一返回动作列表。只有消息来源提供文本发送目标。</summary>
     internal static CompiledHandler CompileHandler(string sourceId, Type declaringType, MethodInfo method,
-        Type argumentType, bool defaultPost = false) =>
-        Compile<CompiledHandler>(sourceId, declaringType, method, argumentType, AdaptReply, defaultPost);
+        Type? argumentType) =>
+        Compile<CompiledHandler>(sourceId, declaringType, method, argumentType,
+            call => AdaptActions(call, argumentType == typeof(Message)));
 
     /// <summary>编译内置服务，统一返回模板替换文本。</summary>
-    internal static CompiledInnerService CompileInnerService(string sourceId, Type declaringType, MethodInfo method) =>
-        Compile<CompiledInnerService>(sourceId, declaringType, method, typeof(string), AdaptInnerService);
-
-    /// <summary>编译定时方法，兼容需要 Post 参数的旧写法。</summary>
-    internal static CompiledScheduleHandler CompileScheduleHandler(string sourceId, Type declaringType, MethodInfo method) =>
-        Compile<CompiledScheduleHandler>(sourceId, declaringType, method, typeof(Post), AdaptCompletion, defaultPost: true);
+    internal static CompiledInline CompileInline(string sourceId, Type declaringType, MethodInfo method) =>
+        Compile<CompiledInline>(sourceId, declaringType, method, typeof(string), AdaptInline);
 
     // 按业务方法的签名生成直接调用和返回值转换。
-    private static TDelegate Compile<TDelegate>(string sourceId, Type type, MethodInfo method, Type argumentType,
-        Func<Expression, Expression?> adapt, bool defaultPost = false) where TDelegate : Delegate {
+    private static TDelegate Compile<TDelegate>(string sourceId, Type type, MethodInfo method, Type? argumentType,
+        Func<Expression, Expression?> adapt) where TDelegate : Delegate {
         InvalidOperationException Error(string reason) =>
             new($"{sourceId} / {type?.FullName ?? "<缺少模块类型>"}.{method?.Name ?? "<缺少处理方法>"}：{reason}");
 
@@ -57,13 +54,12 @@ internal static class ModuleMethodInvoker {
                 arguments[i] = token;
             } else if (i != 0) {
                 throw Error("第二个参数只能是 CancellationToken");
+            } else if (argumentType is null) {
+                throw Error("启动和定时方法不接收业务参数");
             } else if (!argument.Type.IsAssignableFrom(parameterType) || !parameterType.IsAssignableFrom(argumentType)) {
                 throw Error($"框架传入 {argumentType.Name}，不支持声明 {parameterType.Name} 参数");
             } else if (argumentType == typeof(string)) {
                 arguments[i] = argument;
-            } else if (defaultPost) {
-                // 仅在方法需要 Post 且调用方未提供时创建实例。
-                arguments[i] = Expression.Coalesce(argument, Expression.New(typeof(Post)));
             } else {
                 arguments[i] = Expression.Call(typeof(ModuleMethodInvoker), nameof(RequirePost), [parameterType], argument);
             }
@@ -106,22 +102,22 @@ internal static class ModuleMethodInvoker {
     }
 
     // 内置服务只接受最终结果为字符串的方法。
-    private static Expression? AdaptInnerService(Expression call) =>
+    private static Expression? AdaptInline(Expression call) =>
         ResultType(call.Type) == typeof(string)
             ? Expression.Call(typeof(ModuleMethodInvoker), nameof(Expand), null, AsValueTask(call, typeof(string)))
             : null;
 
-    // 按返回类型区分无回复、文本、单条消息和消息列表。
-    private static Expression? AdaptReply(Expression call) {
+    // 只识别动作基类和列表，具体子类由 ActionExecutor 分发。
+    private static Expression? AdaptActions(Expression call, bool allowText) {
         if (AdaptCompletion(call) is { } completion)
-            return Expression.Call(typeof(ModuleMethodInvoker), nameof(NoReply), null, completion);
+            return Expression.Call(typeof(ModuleMethodInvoker), nameof(NoActions), null, completion);
 
         var result = ResultType(call.Type);
-        if (result == typeof(string))
+        if (allowText && result == typeof(string))
             return Expression.Call(typeof(ModuleMethodInvoker), nameof(Text), null, AsValueTask(call, result));
-        if (typeof(Send).IsAssignableFrom(result))
+        if (typeof(BotAction).IsAssignableFrom(result))
             return Expression.Call(typeof(ModuleMethodInvoker), nameof(Single), [result], AsValueTask(call, result));
-        if (typeof(IReadOnlyList<Send>).IsAssignableFrom(result))
+        if (typeof(IReadOnlyList<BotAction>).IsAssignableFrom(result))
             return Expression.Call(typeof(ModuleMethodInvoker), nameof(Batch), [result], AsValueTask(call, result));
         return null;
     }
@@ -136,19 +132,19 @@ internal static class ModuleMethodInvoker {
     // 内置服务返回 null 时，模板替换为空串。
     private static async ValueTask<string> Expand(ValueTask<string> pending) => await pending ?? string.Empty;
 
-    // 等待无返回值的业务方法完成。
-    private static async ValueTask<HandlerReply> NoReply(ValueTask pending) {
+    private static async ValueTask<IReadOnlyList<BotAction>> NoActions(ValueTask pending) {
         await pending;
-        return default;
+        return [];
     }
 
-    // 以下三类回复都将 null 视为无需发送。
-    private static async ValueTask<HandlerReply> Text(ValueTask<string> pending) =>
-        await pending is { } text ? new(HandlerReplyKind.Text, Text: text) : default;
+    // 空结果不产生动作，文本沿用消息的默认目标。
+    private static async ValueTask<IReadOnlyList<BotAction>> Text(ValueTask<string> pending) =>
+        await pending is { } text ? [new Reply { Text = text }] : [];
 
-    private static async ValueTask<HandlerReply> Single<T>(ValueTask<T> pending) where T : Send =>
-        await pending is { } send ? new(HandlerReplyKind.SingleSend, Single: send) : default;
+    private static async ValueTask<IReadOnlyList<BotAction>> Single<T>(ValueTask<T> pending) where T : BotAction =>
+        await pending is { } action ? [action] : [];
 
-    private static async ValueTask<HandlerReply> Batch<T>(ValueTask<T> pending) where T : IReadOnlyList<Send> =>
-        await pending is { } batch ? new(HandlerReplyKind.SendBatch, Batch: batch) : default;
+    private static async ValueTask<IReadOnlyList<BotAction>> Batch<T>(ValueTask<T> pending)
+        where T : IReadOnlyList<BotAction> =>
+        await pending is { } actions ? actions : [];
 }

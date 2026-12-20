@@ -40,7 +40,7 @@ namespace RumDice.Module {
 
         /// <summary>列出当前可用角色。</summary>
         [ExactMatch(".CharacterList")]
-        public string ShowCharacterList(Post post) {
+        public string ShowCharacterList(Message message) {
             if (!_dataCenter.TryReadFile<CharacterList>("Character/CharacterList.json", out var c) || c is null)
                 return "角色列表出错了！";
             string res = "";
@@ -56,12 +56,12 @@ namespace RumDice.Module {
 
         /// <summary>按命令前的角色名切换回复词条。</summary>
         [KeyWordMatch(".CharacterChange", Mode = MatchMode.Suffix)]
-        public string CharacterChange(Post post) {
+        public string CharacterChange(Message message) {
             ReturnWordTable newRes = new ReturnWordTable();
             const string characterListPath = "Character/CharacterList.json";
 
             string name = "";
-            foreach (char i in _msgTool.GetTextMsg(post)) {
+            foreach (char i in message.Text) {
                 if (i == '.')
                     break;
                 name += i;
@@ -89,7 +89,7 @@ namespace RumDice.Module {
         }
 
         /// <summary>启动时汇总角色配置并加载默认角色的回复。</summary>
-        [EventListener(AllType.Start)]
+        [EventListener(EventType.Start)]
         public void Initialize() {
             const string characterListPath = "Character/CharacterList.json";
             string? KtoV = "";

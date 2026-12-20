@@ -24,7 +24,8 @@ internal sealed class PriorityGroup {
                     $"{rule.SourceId} / {rule.DeclaringType?.FullName}.{rule.Method?.Name}：必须指定模块类型和处理方法");
             if (rule.PatternTable.IsDefaultOrEmpty || rule.PatternTable.Any(string.IsNullOrWhiteSpace))
                 throw new InvalidOperationException($"{rule.SourceId}/{rule.Method.Name} 的匹配词不能为空");
-            GetMessageParameterType(rule.SourceId, rule);
+            if (rule.Scope is not (ChatScope.Group or ChatScope.Private or ChatScope.Both))
+                throw new InvalidOperationException($"{rule.SourceId} / {rule.Handler}：聊天范围无效：{rule.Scope}");
             switch (rule.Type) {
                 case MessageMatchType.Exact:
                     exact.Add(rule);
@@ -44,14 +45,6 @@ internal sealed class PriorityGroup {
         PrefixIgnoreCaseTree = BuildTree(prefix.IgnoreCaseTable);
         ComplexTable = complex.ToImmutable();
     }
-
-    // 校验聊天范围，返回该范围能保证的消息参数类型。
-    internal static Type GetMessageParameterType(string sourceId, MessageRule rule) => rule.Scope switch {
-        ChatScope.Group => typeof(GroupMsg),
-        ChatScope.Private => typeof(PrivateMsg),
-        ChatScope.Both => typeof(BaseMsg),
-        _ => throw new InvalidOperationException($"{sourceId} / {rule.Handler}：聊天范围无效：{rule.Scope}")
-    };
 
     private static PrefixTree BuildTree(Dictionary<string, MessageRule> table) =>
         new(table.Select(pair => new PrefixRule(pair.Key, pair.Value.WholeWord, pair.Value)),

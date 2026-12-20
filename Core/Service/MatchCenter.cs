@@ -17,8 +17,8 @@ public sealed class MatchCenter(IRumLogger logger) {
             .Select(group => new PriorityGroup(group))
             .ToImmutableArray();
 
-        var innerTable = new Dictionary<string, InnerServiceRule>(StringComparer.OrdinalIgnoreCase);
-        var innerRules = sourceTable.SelectMany(source => source.Bundle.InnerServiceTable);
+        var innerTable = new Dictionary<string, InlineRule>(StringComparer.OrdinalIgnoreCase);
+        var innerRules = sourceTable.SelectMany(source => source.Bundle.InlineTable);
         foreach (var rule in innerRules) {
             ArgumentException.ThrowIfNullOrWhiteSpace(rule.Prefix);
             if (!innerTable.TryAdd(rule.Prefix, rule))
@@ -32,6 +32,20 @@ public sealed class MatchCenter(IRumLogger logger) {
 
     /// <summary>切换索引，已开始的查询继续使用原快照。</summary>
     internal void Commit(MatchIndex nextIndex) => Volatile.Write(ref _index, nextIndex);
+
+    /// <summary>会话类型仅用于过滤规则，所有聊天方法都接收 Message。</summary>
+    internal ValueTask HandleMessageAsync(Message message, ModuleExecutor executor, CancellationToken token = default) {
+        token.ThrowIfCancellationRequested();
+        Func<MessageRule, bool>? filter = message.ScopeChain.Current.Type switch {
+            ScopeType.Direct => static rule => (rule.Scope & ChatScope.Private) != 0,
+            ScopeType.Group or ScopeType.Channel => static rule => (rule.Scope & ChatScope.Group) != 0,
+            _ => null
+        };
+        if (filter is null || !TryMatchMessage(message.Text, out var result, filter))
+            return ValueTask.CompletedTask;
+
+        return executor.InvokeAsync(result.Rule.Handler, message, token);
+    }
 
     /// <summary>按优先级查找首条通过过滤的规则，保留命中的原文。</summary>
     public bool TryMatchMessage(string? message, out MatchResult result, Func<MessageRule, bool>? filter = null) {
@@ -76,10 +90,10 @@ public sealed class MatchCenter(IRumLogger logger) {
     }
 
     /// <summary>忽略大小写，选择匹配前缀最长的内置服务。</summary>
-    public bool TryMatchInnerService(string? expression, [NotNullWhen(true)] out InnerServiceRule? rule) {
+    public bool TryMatchInline(string? expression, [NotNullWhen(true)] out InlineRule? rule) {
         var index = Volatile.Read(ref _index);
         if (!string.IsNullOrWhiteSpace(expression)) {
-            foreach (var candidate in index.InnerServiceTable) {
+            foreach (var candidate in index.InlineTable) {
                 if (expression.StartsWith(candidate.Prefix, StringComparison.OrdinalIgnoreCase)) {
                     rule = candidate;
                     return true;

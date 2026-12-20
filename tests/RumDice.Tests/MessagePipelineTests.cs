@@ -34,120 +34,87 @@ public sealed class MessagePipelineTests : IDisposable {
         new(_env, _routing.Processor, clients, _logger);
 
     [Fact]
-    public async Task FirstOperationBypassesExpansionAndReachesOnlyItsPlatform() {
-        var qq = new RecordingPlatformClient(BotType.QQbot);
-        var kook = new RecordingPlatformClient(BotType.KOOKbot);
+    public async Task FirstSendAndBatchRouteByTargetAndKeepOrderAndQuoteOnlyOnce() {
+        var qq = new RecordingPlatformClient(Platform.QQ);
+        var kook = new RecordingPlatformClient(Platform.Kook);
         using var sender = CreateSender(kook, qq);
-        var operation = new RecallMsgSend(42) { Msg = "{split}{draw:untouched}" };
-
-        await sender.SendOperationAsync(operation);
-        await sender.DrainOnceAsync(applyDelay: false);
-
-        Assert.Same(operation, Assert.Single(qq.Sent));
-        Assert.Equal("{split}{draw:untouched}", operation.Msg);
-        Assert.Equal(42, operation.MessageID);
+        var reply = TestMessages.ToGroup("one(split)two") with { ReplyToId = "-2" };
+        await sender.SendMessageAsync(reply);
+        await sender.SendMessageAsync([TestMessages.ToGroup("three"), TestMessages.ToGroup("four")]);
+        await sender.DrainOnceAsync(false);
         Assert.Empty(kook.Sent);
-        Assert.Empty(_diagnostics);
+        Assert.Equal(["one", "two", "three", "four"], qq.Sent.Select(item => item.Text));
+        Assert.Equal("-2", qq.Sent[0].ReplyToId);
+        Assert.Null(qq.Sent[1].ReplyToId);
+        Assert.Equal("one(split)two", reply.Text);
+        Assert.All(qq.Sent, part => Assert.Equal(reply.Target, part.Target));
     }
 
     [Fact]
-    public async Task BatchClonesMessageSegmentsAndPreservesOperationIdentityAndOrder() {
-        _routing.Manager.Load(_routing.Bundle);
-        var kook = new RecordingPlatformClient(BotType.KOOKbot);
-        using var sender = CreateSender(kook);
-        var template = new KookSend(KookMsgType.Text) {
-            GroupID = 123, Msg = "{draw:a+b}{SPLIT}{%draw:a+b}"
-        };
-        var operation = new KookSend { Msg = "{split}" };
-        await sender.SendMessageAsync([null!, template, new KookSend { Msg = null! }]);
-        await sender.SendOperationAsync([null!, operation]);
-        await sender.DrainOnceAsync(applyDelay: false);
-
-        Assert.Equal(["value(draw:a+b)", "value(draw:a+b)", "", "{split}"], kook.Sent.Select(s => s.Msg));
-        Assert.Equal("{draw:a+b}{SPLIT}{%draw:a+b}", template.Msg);
-        Assert.All(kook.Sent.Take(2), part => {
-            Assert.NotSame(template, part);
-            Assert.Equal(123, part.GroupID);
-            Assert.Equal(KookMsgType.Text, Assert.IsType<KookSend>(part).KookMsgType);
-        });
-        Assert.Same(operation, kook.Sent.Last());
-        Assert.Equal(2, _routing.Log.Disposed);
-    }
-
-    [Fact]
-    public void DuplicatePlatformsFailDuringConstructionEvenIfDisabled() {
+    public void DuplicateConnectionsFailDuringConstructionEvenIfDisabled() {
         var error = Assert.Throws<InvalidOperationException>(() => CreateSender(
-            new RecordingPlatformClient(BotType.QQbot), new RecordingPlatformClient(BotType.QQbot, false)));
-        Assert.Contains(nameof(BotType.QQbot), error.Message);
+            new RecordingPlatformClient(Platform.QQ), new RecordingPlatformClient(Platform.QQ, false)));
+        Assert.Contains("qq", error.Message);
     }
 
     [Fact]
     public async Task MissingDisabledAndFailingPlatformsDoNotBlockSubsequentSends() {
-        var disabled = new RecordingPlatformClient(BotType.KOOKbot, false);
-        var qq = new RecordingPlatformClient(BotType.QQbot) {
-            BeforeSend = send => send.Msg == "fail"
+        var disabled = new RecordingPlatformClient(Platform.Kook, false);
+        var qq = new RecordingPlatformClient(Platform.QQ) {
+            BeforeSend = send => send.Text == "fail"
                 ? ValueTask.FromException(new IOException("send failed"))
                 : ValueTask.CompletedTask
         };
         using var sender = CreateSender(qq, disabled);
         await sender.SendMessageAsync([
-            new Send { BotType = (BotType)999 },
-            new KookSend(),
-            new OneBotSend { Msg = "fail" },
-            new OneBotSend { Msg = "ok" }
+            TestMessages.ToGroup("absent", "missing"),
+            new Reply { Text = "off", Target = new Target(Platform.Kook, "kook", "channel", "22") },
+            TestMessages.ToGroup("fail"),
+            TestMessages.ToGroup("ok")
         ]);
         await sender.DrainOnceAsync(applyDelay: false);
         Assert.Equal(["Warn", "Warn", "Error"], _diagnostics);
         Assert.Empty(disabled.Sent);
-        Assert.Equal("ok", Assert.Single(qq.Sent).Msg);
+        Assert.Equal("ok", Assert.Single(qq.Sent).Text);
     }
 
     [Fact]
-    public async Task InvalidSourceAndEmptyRequestsNeverEnterTheQueue() {
-        var client = new RecordingPlatformClient(BotType.QQbot);
+    public async Task ActiveSendingRequiresATargetBeforeProcessingTheBatch() {
+        var client = new RecordingPlatformClient(Platform.QQ);
         using var sender = CreateSender(client);
-        await sender.SendMessageAsync("reply", new Post());
-        await sender.SendMessageAsync((Send)null!);
-        await sender.SendMessageAsync((IReadOnlyList<Send>)null!);
+        var invalid = new Reply { Text = "no destination" };
+        await Assert.ThrowsAsync<ArgumentNullException>(() => sender.SendMessageAsync(invalid).AsTask());
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            sender.SendMessageAsync([TestMessages.ToGroup("first"), invalid]).AsTask());
         await sender.SendMessageAsync([]);
-        await sender.SendOperationAsync((Send)null!);
-        await sender.SendOperationAsync((IReadOnlyList<Send>)null!);
-        await sender.SendOperationAsync([]);
-        await sender.DrainOnceAsync(applyDelay: false);
+        await sender.DrainOnceAsync(false);
         Assert.Empty(client.Sent);
-        Assert.Equal(["Error"], _diagnostics);
     }
 
     [Fact]
     public async Task CancellationBeforeEnqueueOrDrainDoesNotLosePendingWork() {
-        var client = new RecordingPlatformClient(BotType.QQbot);
+        var client = new RecordingPlatformClient(Platform.QQ);
         using var sender = CreateSender(client);
-        var cancelled = new CancellationToken(canceled: true);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await sender.SendOperationAsync(new RecallMsgSend(1), cancelled));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await sender.SendMessageAsync(new OneBotSend(), cancelled));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await sender.SendOperationAsync([new RecallMsgSend(3), new RecallMsgSend(4)], cancelled));
-        await sender.SendOperationAsync(new RecallMsgSend(2));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await sender.DrainOnceAsync(applyDelay: false, cancelled));
-        Assert.Empty(client.Sent);
-        await sender.DrainOnceAsync(applyDelay: false);
-        Assert.Equal(2, Assert.IsType<RecallMsgSend>(Assert.Single(client.Sent)).MessageID);
+        var cancelled = new CancellationToken(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sender.SendMessageAsync(TestMessages.ToGroup("skip"), cancelled).AsTask());
+        await sender.SendMessageAsync(TestMessages.ToGroup("keep"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sender.DrainOnceAsync(false, cancelled).AsTask());
+        await sender.DrainOnceAsync(false);
+        Assert.Equal("keep", Assert.Single(client.Sent).Text);
     }
 
     [Fact]
     public async Task BusySenderPreventsReentryWithoutBlockingOtherInstances() {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = new RecordingPlatformClient(BotType.QQbot) {
-            BeforeSend = send => send.Msg == "one" ? new ValueTask(release.Task) : ValueTask.CompletedTask
+        var first = new RecordingPlatformClient(Platform.QQ) {
+            BeforeSend = send => send.Text == "one" ? new ValueTask(release.Task) : ValueTask.CompletedTask
         };
-        var second = new RecordingPlatformClient(BotType.QQbot);
+        var second = new RecordingPlatformClient(Platform.QQ);
         using var a = CreateSender(first);
         using var b = CreateSender(second);
-        await a.SendMessageAsync([new OneBotSend { Msg = "one" }, new OneBotSend { Msg = "two" }]);
-        await b.SendMessageAsync(new OneBotSend { Msg = "other" });
+        await a.SendMessageAsync([TestMessages.ToGroup("one"), TestMessages.ToGroup("two")]);
+        await b.SendMessageAsync(TestMessages.ToGroup("other"));
 
         var pending = a.DrainOnceAsync(applyDelay: false);
         try {
@@ -155,19 +122,19 @@ public sealed class MessagePipelineTests : IDisposable {
             await a.DrainOnceAsync(applyDelay: false);
             await b.DrainOnceAsync(applyDelay: false);
             Assert.Empty(first.Sent);
-            Assert.Equal("other", Assert.Single(second.Sent).Msg);
+            Assert.Equal("other", Assert.Single(second.Sent).Text);
         } finally {
             release.SetResult();
             await pending;
         }
-        Assert.Equal(["one", "two"], first.Sent.Select(s => s.Msg));
+        Assert.Equal(["one", "two"], first.Sent.Select(s => s.Text));
     }
 
     [Fact]
     public void ReceiverQueuesAreIndependentAndTimersCanBeStoppedRepeatedly() {
-        _routing.Manager.Load(_routing.Bundle);
-        using var a = new MessageReceiver(_env, _routing.Events, _logger);
-        using var b = new MessageReceiver(_env, _routing.Events, _logger);
+        _routing.Manager.Load(_routing.Bundle with { EventTable = [_routing.Bundle.EventTable.First(e => e.EventType == EventType.MessageReceived)] });
+        using var a = new PostReceiver(_env, _routing.Events, _routing.Match, _routing.Executor, _logger);
+        using var b = new PostReceiver(_env, _routing.Events, _routing.Match, _routing.Executor, _logger);
         using var sender = CreateSender();
         a.Start();
         a.Start();
@@ -178,43 +145,51 @@ public sealed class MessagePipelineTests : IDisposable {
         a.Stop();
         sender.Stop();
 
-        var first = new Post();
-        var second = new Post();
-        a.Enqueue(first, AllType.Honor);
-        b.Enqueue(second, AllType.Honor);
+        var first = TestMessages.Group();
+        var second = TestMessages.Direct();
+        a.Enqueue(first);
+        b.Enqueue(second);
         b.ProcessPending();
-        Assert.Same(second, Assert.Single(_routing.Sender.Sent).Context);
+        Assert.Same(second.Target, Assert.Single(_routing.Sender.Sent).Target);
         a.ProcessPending();
-        Assert.Equal([second, first], _routing.Sender.Sent.Select(item => item.Context));
+        Assert.Equal([second.Target, first.Target], _routing.Sender.Sent.Select(item => item.Target));
     }
 
-    [Theory]
-    [InlineData(MsgType.Group, 1, 2, MsgType.Group)]
-    [InlineData(MsgType.Private, 1, 2, MsgType.Private)]
-    [InlineData(MsgType.None, 1, 2, MsgType.Private)]
-    [InlineData(MsgType.None, 0, 2, MsgType.Group)]
-    [InlineData(MsgType.None, 0, 0, MsgType.None)]
-    public void ExplicitTargetPrecedesUserAndGroupFallbacks(MsgType type, long user, long group, MsgType expected) {
-        var send = new Send { MsgType = type, UserID = user, GroupID = group };
-        Assert.Equal(expected, MsgHelper.GetSendTarget(send));
+    [Fact]
+    public async Task RepliesRouteByExactConnectionAndRejectMismatchedPlatforms() {
+        var first = new RecordingPlatformClient(Platform.QQ) { ConnectionId = "bot" };
+        var second = new RecordingPlatformClient(Platform.QQ) { ConnectionId = "Bot" };
+        using var sender = CreateSender(first, second);
+        await sender.SendMessageAsync("one", TestMessages.Group("in", "Bot"));
+        await sender.SendMessageAsync(TestMessages.ToGroup("two", "bot"));
+        await sender.SendMessageAsync(new Reply { Target = new Target(Platform.Kook, "bot", "channel", "6"), Text = "wrong" });
+        await sender.DrainOnceAsync(applyDelay: false);
+        Assert.Equal("two", Assert.Single(first.Sent).Text);
+        Assert.Equal("one", Assert.Single(second.Sent).Text);
+        Assert.Equal(["Warn"], _diagnostics);
     }
 
     // 显式注册测试来源，避免改变扫描器夹具的模块与规则数量。
     private sealed class Probe {
         public List<string> Calls { get; } = [];
 
-        public Send Start(Post post) {
+        public Reply Start() {
             Calls.Add("start");
-            return new OneBotSend { UserID = 1, Msg = "ready" };
+            return new Reply { Text = "ready", Target = TestMessages.Direct().Target };
         }
 
-        public void PrivateMsg(Post post) => Calls.Add("private");
-        public void GroupMsg(Post post) => Calls.Add("group");
-        public void Msg(Post post) => Calls.Add("msg");
-        public void Post(Post post) => Calls.Add("post");
-        public void GroupRecall(Post post) => Calls.Add("recall");
+        public Reply[] Forward(Message message) => [
+            new Reply { Text = "default", ReplyToId = message.Id },
+            new Reply { Text = "override", Target = new Target(Platform.QQ, "B", "private", "88") }
+        ];
 
-        public string Reply(Post post) {
+        public string Twice(Message message) {
+            Calls.Add(message.Text);
+            return message.Text;
+        }
+        public void MessageReceived(Message message) => Calls.Add(message.ScopeChain.Current.Type.ToString());
+
+        public string Send(Post post) {
             Calls.Add("reply");
             return "牌面{split}{draw:测试}";
         }
@@ -222,15 +197,47 @@ public sealed class MessagePipelineTests : IDisposable {
         public static ModuleBundle Bundle() {
             var type = typeof(Probe);
             var activator = DIModuleActivator.Default;
-            AllType[] events = [AllType.Start, AllType.PrivateMsg, AllType.GroupMsg, AllType.Msg,
-                AllType.Post, AllType.GroupRecall];
+            EventType[] events = [EventType.Start, EventType.MessageReceived];
             var bindings = events
                 .Select(e => new EventBinding(e, "probe", type, type.GetMethod(e.ToString())!, activator))
                 .ToArray();
-            var rule = new MessageRule("probe", type, type.GetMethod(nameof(Reply))!, activator,
+            var rule = new MessageRule("probe", type, type.GetMethod(nameof(Send))!, activator,
                 1, ChatScope.Both, MessageMatchType.Exact, ["probe"]);
             return new ModuleBundle("probe", [rule], [], bindings, []);
         }
+    }
+
+    [Fact]
+    public async Task ListenerAndCommandCanUseTheSameMethodAndExplicitTargetsWinPerReply() {
+        var a = new RecordingPlatformClient(Platform.QQ) { ConnectionId = "A" };
+        var b = new RecordingPlatformClient(Platform.QQ) { ConnectionId = "B" };
+        using var sender = CreateSender(a, b);
+        var probe = new Probe();
+        using var provider = new ServiceCollection().AddSingleton(probe).BuildServiceProvider();
+        var executor = new ModuleExecutor(provider.GetRequiredService<IServiceScopeFactory>(), _logger, new ActionExecutor(sender));
+        var events = new EventManager(executor, _logger);
+        var match = new MatchCenter(_logger);
+        var manager = new ModuleManager(match, events, _routing.Timer);
+        var type = typeof(Probe);
+        var method = type.GetMethod(nameof(Probe.Twice))!;
+        var listener = new EventBinding(EventType.MessageReceived, "probe", type, method, DIModuleActivator.Default);
+        var rule = new MessageRule("probe", type, method, DIModuleActivator.Default,
+            1, ChatScope.Both, MessageMatchType.Exact, ["matched"]);
+        var forward = rule with { Method = type.GetMethod(nameof(Probe.Forward))!, PatternTable = ["route"] };
+        manager.Load(new ModuleBundle("probe", [rule, forward], [], [listener], []));
+        using var receiver = new PostReceiver(_env, events, match, executor, _logger);
+        await receiver.DispatchAsync(TestMessages.Group("matched", "A"));
+        Assert.Equal(["matched", "matched"], probe.Calls);
+
+        var input = TestMessages.Group("route", "A");
+        await receiver.DispatchAsync(input);
+        await sender.DrainOnceAsync(false);
+        Assert.Equal(["matched", "matched", "route", "default"], a.Sent.Select(r => r.Text));
+        Assert.All(a.Sent, r => Assert.Equal(input.Target, r.Target));
+        Assert.Equal(input.Id, a.Sent.Last().ReplyToId);
+        var other = Assert.Single(b.Sent);
+        Assert.Equal("override", other.Text);
+        Assert.Equal(new Target(Platform.QQ, "B", "private", "88"), other.Target);
     }
 
     [Fact]
@@ -240,8 +247,8 @@ public sealed class MessagePipelineTests : IDisposable {
         string deck = Directory.CreateDirectory(Path.Combine(_temp.Root, "File", "Deck")).FullName;
         File.WriteAllText(Path.Combine(deck, "AllDeck.json"), """{"fileType":"Deck","table":{"测试":["愚者"]}}""");
         var probe = new Probe();
-        var qq = new RecordingPlatformClient(BotType.QQbot);
-        var kook = new RecordingPlatformClient(BotType.KOOKbot);
+        var qq = new RecordingPlatformClient(Platform.QQ);
+        var kook = new RecordingPlatformClient(Platform.Kook);
         using var host = Startup.BuildHost(LaunchConfiguration.Load(config, run: false), _temp.Root, services => {
             services.RemoveAll<IPlatformClient>();
             services.AddSingleton<IPlatformClient>(qq);
@@ -249,7 +256,7 @@ public sealed class MessagePipelineTests : IDisposable {
             services.AddSingleton(probe);
             services.AddSingleton(Probe.Bundle());
         });
-        var receiver = host.Services.GetRequiredService<MessageReceiver>();
+        var receiver = host.Services.GetRequiredService<PostReceiver>();
         var sender = host.Services.GetRequiredService<MessageSender>();
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
         ThreadPool.GetMaxThreads(out int maxWorkers, out int maxIo);
@@ -259,13 +266,10 @@ public sealed class MessagePipelineTests : IDisposable {
             receiver.Stop();
             sender.Stop();
             Assert.Empty(qq.Sent);
-            qq.OnReceived!(new PrivateMsg {
-                MsgType = MsgType.Private, BotType = BotType.QQbot, UserID = 11, Msg = "probe"
-            }, AllType.PrivateMsg);
-            kook.OnReceived!(new GroupMsg {
-                MsgType = MsgType.Group, BotType = BotType.KOOKbot, GroupID = 22, Msg = "probe"
-            }, AllType.GroupMsg);
-            qq.OnReceived(new GroupRecallNotice { BotType = BotType.QQbot, GroupID = 33 }, AllType.GroupRecall);
+            qq.OnReceived!(TestMessages.Direct("probe"));
+            kook.OnReceived!(new Message(new Connection("kook", Platform.Kook, "100"), DateTimeOffset.UtcNow,
+                "source", new Sender("1", "user"), ScopeChain.Single(new Scope(ScopeType.Channel, "22")),
+                "probe", "channel", "22"));
             receiver.ProcessPending();
             await sender.DrainOnceAsync(applyDelay: false);
             await host.StopAsync();
@@ -274,15 +278,10 @@ public sealed class MessagePipelineTests : IDisposable {
             ThreadPool.SetMinThreads(minWorkers, minIo);
         }
 
-        Assert.Equal(["start", "private", "msg", "post", "reply", "group", "msg", "post", "reply", "post", "recall"],
-            probe.Calls);
-        Assert.Equal("ready", qq.Sent[0].Msg);
-        Assert.Equal(["牌面", "愚者"], qq.Sent.Skip(1).Take(2).Select(send => send.Msg));
-        Assert.All(qq.Sent.Skip(1).Take(2), send => Assert.Equal(11, send.UserID));
-        Assert.Equal(4, qq.Sent.Count);
-        Assert.Equal(33, qq.Sent.Last().GroupID);
-        Assert.Equal(["牌面", "愚者"], kook.Sent.Select(send => send.Msg));
-        Assert.All(kook.Sent, send => Assert.Equal(22, send.GroupID));
-        Assert.False(Enum.IsDefined((AllType)200));
+        Assert.Equal(["start", "Direct", "reply", "Channel", "reply"], probe.Calls);
+        Assert.Equal(["ready", "牌面", "愚者"], qq.Sent.Select(send => send.Text));
+        Assert.All(qq.Sent, send => Assert.Equal(TestMessages.Direct().Target, send.Target));
+        Assert.Equal(["牌面", "愚者"], kook.Sent.Select(send => send.Text));
+        Assert.All(kook.Sent, send => Assert.Equal(new Target(Platform.Kook, "kook", "channel", "22"), send.Target));
     }
 }

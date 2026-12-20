@@ -1,31 +1,28 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.Diagnostics.CodeAnalysis;
 
-namespace RumDice.Framework {
-    /// <summary>
-    /// 最基础的消息类型，所有消息都由此继承
-    /// </summary>
-    public class Post {
-        /// <summary>
-        /// 事件发生的unix时间戳
-        /// </summary>
-        public long Time { get; set; }
-        /// <summary>
-        /// 收到事件的机器人的QQ号
-        /// </summary>
-        public long SelfId { get; set; }
-        /// <summary>
-        /// 该事件的类型：消息，消息发送，请求，通知，元事件
-        /// </summary>
-        public PostType PostType { get; set; }
+namespace RumDice.Framework;
 
-        /// <summary>
-        /// 机器人类型
-        /// </summary>
-        public BotType BotType { get; set; }
+public abstract class Post {
+    public Connection Connection { get; }
+    public DateTimeOffset Timestamp { get; }
 
+    protected Post(Connection connection, DateTimeOffset timestamp) {
+        ArgumentNullException.ThrowIfNull(connection);
+        Connection = connection;
+        Timestamp = timestamp.ToUniversalTime();
+    }
+
+    private Dictionary<Type, object>? _featureTable;
+
+    public T? GetFeature<T>() where T : class => _featureTable?.GetValueOrDefault(typeof(T)) as T;
+
+    public bool TryGetFeature<T>([NotNullWhen(true)] out T? feature) where T : class {
+        feature = GetFeature<T>();
+        return feature is not null;
+    }
+
+    public void SetFeature<T>(T feature) where T : class {
+        ArgumentNullException.ThrowIfNull(feature);
+        (_featureTable ??= [])[typeof(T)] = feature;
     }
 }

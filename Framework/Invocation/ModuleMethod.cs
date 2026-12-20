@@ -4,11 +4,17 @@ using Microsoft.Extensions.DependencyInjection;
 namespace RumDice.Framework;
 
 /// <summary>模块方法的声明信息和注册时绑定的委托。</summary>
-internal sealed record ModuleMethod<TInvoker>(
-    Type DeclaringType,
-    MethodInfo Method,
-    IModuleActivator Activator) where TInvoker : Delegate {
+internal sealed record ModuleMethod<TInvoker> where TInvoker : Delegate {
+    public Type DeclaringType { get; init; }
+    public MethodInfo Method { get; init; }
+    public IModuleActivator Activator { get; init; }
     private TInvoker? Compiled { get; init; }
+
+    public ModuleMethod(Type DeclaringType, MethodInfo Method, IModuleActivator Activator) {
+        this.DeclaringType = DeclaringType;
+        this.Method = Method;
+        this.Activator = Activator;
+    }
 
     /// <summary>返回绑定后的副本，避免重载影响正在执行的调用。</summary>
     internal ModuleMethod<TInvoker> Bind(IModuleActivator activator, TInvoker invoker) =>

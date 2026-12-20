@@ -4,7 +4,7 @@ public sealed record ScanStats(
     int AssemblyCount,
     int ModuleCount,
     int MessageRuleCount,
-    int InnerServiceCount,
+    int InlineCount,
     int EventListenerCount,
     int ScheduleCount,
     int SpiCount);

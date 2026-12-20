@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Diagnostics.CodeAnalysis;
 using Kook;
 using Kook.WebSocket;
 using RumDice.Framework;
@@ -6,10 +8,11 @@ namespace RumDice.Core {
     public sealed class KookClientConnector(RuntimeEnv env, IRumLogger logger) : IPlatformClient {
         private KookSocketClient? _client;
 
-        public BotType Platform => BotType.KOOKbot;
+        public Platform Platform => Platform.Kook;
+        public string ConnectionId { get; init; } = Platform.Kook.ToConnectionKey();
         public bool IsEnabled => env.Setting.ServerConfig.KOOKbot;
 
-        public async ValueTask StartAsync(Action<Post, AllType> onReceived, CancellationToken cancellationToken = default) {
+        public async ValueTask StartAsync(Action<Post> onReceived, CancellationToken cancellationToken = default) {
             ArgumentNullException.ThrowIfNull(onReceived);
             cancellationToken.ThrowIfCancellationRequested();
             string token = env.Setting.ServerConfig.KookToken;
@@ -21,167 +24,132 @@ namespace RumDice.Core {
                 LogLevel = LogSeverity.Debug
             });
 
-            #region BaseKookClient
-
             _client.Log += msg => {
                 if (msg.Message is { } message)
                     logger.Info(msg.Source, string.IsNullOrEmpty(token)
                         ? message : message.Replace(token, "[REDACTED]", StringComparison.Ordinal));
                 return Task.CompletedTask;
             };
-            _client.LoggedIn += () => Task.CompletedTask;
-            _client.LoggedOut += () => Task.CompletedTask;
 
-            #endregion
-
-            #region KookSocketClient
-
-            _client.Connected += () => Task.CompletedTask;
-            _client.Disconnected += exception => Task.CompletedTask;
-            _client.Ready += () => Task.CompletedTask;
-            _client.LatencyUpdated += (before, after) => Task.CompletedTask;
-
-            #endregion
-
-            #region BaseSocketClient
-
-            _client.ChannelCreated += channel => Task.CompletedTask;
-            _client.ChannelDestroyed += channel => Task.CompletedTask;
-            _client.ChannelUpdated += (before, after) => Task.CompletedTask;
-
-            _client.ReactionAdded += (message, channel, user, reaction) => Task.CompletedTask;
-            _client.ReactionRemoved += (message, channel, user, reaction) => Task.CompletedTask;
-            _client.DirectReactionAdded += (message, channel, user, reaction) => Task.CompletedTask;
-            _client.DirectReactionRemoved += (message, channel, user, reaction) => Task.CompletedTask;
-
-            // 接收信息
             _client.MessageReceived += (message, author, channel) => {
-                if (author.IsBot is not false)
-                    return Task.CompletedTask;
-
-                GroupMsg msg = new GroupMsg();
-
-                DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
-                TimeSpan toNow = message.Timestamp.Subtract(dtStart);
-                long timeStamp = toNow.Ticks;
-                long time = long.Parse(timeStamp.ToString().Substring(0, timeStamp.ToString().Length - 4));
-                try {
-                    msg.BotType = BotType.KOOKbot;
-                    msg.Time = time;
-                    //msg.Selfid
-                    msg.PostType = PostType.Message;
-                    msg.MsgType = MsgType.Group;
-                    msg.MsgSubType = MsgSubType.Group;
-                    msg.UserID = (long)message.Author.Id;
-                    msg.Msg = message.CleanContent;
-                    msg.RawMsg = message.RawContent;
-                    //msg.Font
-                    msg.NickName = author.Username;
-                    //msg.Sex
-                    //msg.Age
-                    msg.GroupID = (long)channel.Id;
-                    msg.Card = author.Nickname!=null?author.Nickname:author.Username;
-                } catch (Exception ex) {
-                    logger.Warn(ex, "数据包转换出错");
-                }
-
-                onReceived(msg, AllType.GroupMsg);
-
+                ReceiveMessage(message, author, channel, _client.CurrentUser?.Id, ConnectionId, logger, onReceived);
                 return Task.CompletedTask;
             };
-            _client.MessageDeleted += (message, channel) => Task.CompletedTask;
-            _client.MessageUpdated += (before, after, channel) => Task.CompletedTask;
-            _client.MessagePinned += (before, after, channel, @operator) => Task.CompletedTask;
-            _client.MessageUnpinned += (before, after, channel, @operator) => Task.CompletedTask;
-
             _client.DirectMessageReceived += (message, author, channel) => {
-                if (author.IsBot is not false)
-                    return Task.CompletedTask;
-
-                PrivateMsg msg = new PrivateMsg();
-
-                DateTime dtStart = TimeZone.CurrentTimeZone.ToLocalTime(new DateTime(1970, 1, 1));
-                TimeSpan toNow = message.Timestamp.Subtract(dtStart);
-                long timeStamp = toNow.Ticks;
-                long time = long.Parse(timeStamp.ToString().Substring(0, timeStamp.ToString().Length - 4));
-                try {
-                    msg.BotType = BotType.KOOKbot;
-                    msg.Time = time;
-                    //msg.Selfid
-                    msg.PostType = PostType.Message;
-                    msg.MsgType = MsgType.Private;
-                    msg.MsgSubType = MsgSubType.Friend;
-                    msg.UserID = (long)message.Author.Id;
-                    msg.Msg = message.CleanContent;
-                    msg.RawMsg = message.RawContent;
-                    //msg.Font
-                    msg.NickName = author.Username;
-                    //msg.Sex
-                    //msg.Age
-                } catch (Exception ex) {
-                    logger.Warn(ex, "数据包转换出错");
-                }
-
-                onReceived(msg, AllType.PrivateMsg);
-
+                ReceiveMessage(message, author, channel, _client.CurrentUser?.Id, ConnectionId, logger, onReceived);
                 return Task.CompletedTask;
             };
-            _client.DirectMessageDeleted += (message, author, channel) => Task.CompletedTask;
-            _client.DirectMessageUpdated += (before, after, author, channel) => Task.CompletedTask;
-
-            _client.UserJoined += (user, time) => Task.CompletedTask;
-            _client.UserLeft += (guild, user, time) => Task.CompletedTask;
-            _client.UserBanned += (users, @operator, guild, reason) => Task.CompletedTask;
-            _client.UserUnbanned += (users, @operator, guild) => Task.CompletedTask;
-            _client.UserUpdated += (before, after) => Task.CompletedTask;
-            _client.CurrentUserUpdated += (before, after) => Task.CompletedTask;
-            _client.GuildMemberUpdated += (before, after) => Task.CompletedTask;
-            _client.GuildMemberOnline += (users, time) => Task.CompletedTask;
-            _client.GuildMemberOffline += (users, time) => Task.CompletedTask;
-
-            _client.UserConnected += (user, channel, time) => Task.CompletedTask;
-            _client.UserDisconnected += (user, channel, time) => Task.CompletedTask;
-
-            _client.RoleCreated += role => Task.CompletedTask;
-            _client.RoleDeleted += role => Task.CompletedTask;
-            _client.RoleUpdated += (before, after) => Task.CompletedTask;
-
-            _client.EmoteCreated += (emote, guild) => Task.CompletedTask;
-            _client.EmoteDeleted += (emote, guild) => Task.CompletedTask;
-            _client.EmoteUpdated += (before, after, guild) => Task.CompletedTask;
 
             _client.JoinedGuild += guild => {
                 _client.StopAsync();
                 _client.StartAsync();
                 return Task.CompletedTask;
             };
-            _client.LeftGuild += guild => Task.CompletedTask;
-            _client.GuildUpdated += (before, after) => Task.CompletedTask;
-            _client.GuildAvailable += guild => Task.CompletedTask;
-            _client.GuildUnavailable += guild => Task.CompletedTask;
-
-            _client.MessageButtonClicked += (value, user, message, channel) => Task.CompletedTask;
-            _client.DirectMessageButtonClicked += (value, user, message, channel) => Task.CompletedTask;
-
-            #endregion
 
             await _client.LoginAsync(TokenType.Bot, token);
             await _client.StartAsync();
         }
 
-        public async ValueTask SendAsync(Send send, CancellationToken cancellationToken = default) {
+        internal static void ReceiveMessage(IMessage? message, IUser? author, IMessageChannel? channel,
+            ulong? selfId, string connectionId, IRumLogger logger, Action<Post> onReceived) {
+            if (TryConvert(message, author, channel, selfId, connectionId, logger, out var post))
+                onReceived(post);
+        }
+
+        internal static bool TryConvert(IMessage? message, IUser? author, IMessageChannel? channel,
+            ulong? selfId, string connectionId, IRumLogger logger,
+            [NotNullWhen(true)] out Message? post) {
+            post = null;
+            try {
+                var isBot = author?.IsBot;
+                if (isBot == true)
+                    return false;
+                if (author is null || isBot is not false || author.Id == 0 || selfId is null or 0 ||
+                    message is null || message.Id == Guid.Empty)
+                    throw new ArgumentException("缺少有效的机器人、作者或消息标识");
+
+                var connection = new Connection(connectionId, Platform.Kook, selfId.Value.ToString(CultureInfo.InvariantCulture));
+                var nickname = (author as IGuildUser)?.Nickname;
+                var name = string.IsNullOrWhiteSpace(nickname) ? author.Username : nickname;
+                var sender = new Sender(author.Id.ToString(CultureInfo.InvariantCulture), name);
+                ScopeChain chain;
+                string endpoint;
+                string address;
+                switch (channel) {
+                    case IGuildChannel guild when guild.Id != 0 && guild.GuildId != 0:
+                        address = guild.Id.ToString(CultureInfo.InvariantCulture);
+                        endpoint = "channel";
+                        var current = new Scope(ScopeType.Channel, address);
+                        var root = new Scope(ScopeType.Guild, guild.GuildId.ToString(CultureInfo.InvariantCulture));
+                        if (guild is INestedChannel { CategoryId: ulong category } && category != 0) {
+                            var parent = new Scope(ScopeType.Category, category.ToString(CultureInfo.InvariantCulture));
+                            chain = ScopeChain.Create(current, parent, root);
+                        } else {
+                            chain = ScopeChain.Create(current, root);
+                        }
+                        break;
+
+                    case IDMChannel dm when dm.ChatCode != Guid.Empty:
+                        chain = ScopeChain.Single(new Scope(ScopeType.Direct, sender.Id));
+                        endpoint = "dm-chat";
+                        address = dm.ChatCode.ToString("D");
+                        break;
+
+                    default:
+                        throw new ArgumentException("无效的频道或私信会话", nameof(channel));
+                }
+
+                var raw = message is SocketMessage socket ? socket.RawContent : message.Content;
+                post = new Message(connection, message.Timestamp, message.Id.ToString("D"), sender, chain,
+                    message.CleanContent ?? string.Empty, endpoint, address) {
+                    RawText = raw ?? string.Empty,
+                    ReplyTo = (message as IUserMessage)?.Quote?.QuotedMessageId is Guid quoted && quoted != Guid.Empty
+                        ? new MessageReference(quoted.ToString("D")) : null
+                };
+                return true;
+            } catch (Exception ex) {
+                logger.Warn(ex, "KOOK 消息转换失败");
+                return false;
+            }
+        }
+
+        internal static Quote? BuildQuote(Reply send) {
+            if (send.ReplyToId is not { } reply)
+                return null;
+            if (reply.Length != 36 || !Guid.TryParseExact(reply, "D", out var id) || id == Guid.Empty)
+                throw new ArgumentException("无效的 KOOK 引用消息标识", nameof(send));
+            return new Quote(id);
+        }
+
+        private static bool TryParseAddress(string address, out ulong id) =>
+            ulong.TryParse(address, NumberStyles.None, CultureInfo.InvariantCulture, out id) &&
+            id.ToString(CultureInfo.InvariantCulture) == address;
+
+        public async ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             var client = _client ?? throw new InvalidOperationException("KOOK 客户端尚未启动");
-            string text = send is KookSend { KookMsgType: KookMsgType.Code } ? $"`{send.Msg}`" : send.Msg;
-            switch (MsgHelper.GetSendTarget(send)) {
-                case MsgType.Group:
-                    if (client.GetChannel((ulong)send.GroupID) is SocketTextChannel channel)
-                        await channel.SendTextAsync(text);
+            string text = $"`{send.Text}`";
+            var quote = BuildQuote(send);
+            var target = send.Target;
+            if (target?.Platform != Platform.Kook)
+                throw new ArgumentException("需要 KOOK 发送目标", nameof(send));
+
+            switch (target.EndpointType) {
+                case "channel" when TryParseAddress(target.Address, out var channelId) && channelId != 0:
+                    if (client.GetChannel(channelId) is SocketTextChannel channel)
+                        await channel.SendTextAsync(text, quote: quote);
                     break;
-                case MsgType.Private:
-                    if (client.GetUser((ulong)send.UserID) is SocketUser user)
-                        await user.SendTextAsync(text);
+                case "dm-chat" when target.Address.Length == 36 &&
+                    Guid.TryParseExact(target.Address, "D", out var chatCode) && chatCode != Guid.Empty:
+                    if (client.GetDMChannel(chatCode) is { } dm)
+                        await dm.SendTextAsync(text, quote: quote);
                     break;
+                case "user" when TryParseAddress(target.Address, out var userId) && userId != 0:
+                    if (client.GetUser(userId) is { } user)
+                        await user.SendTextAsync(text, quote: quote);
+                    break;
+                default:
+                    throw new ArgumentException("无效的 KOOK 发送目标", nameof(send));
             }
         }
     }

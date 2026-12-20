@@ -37,7 +37,7 @@ public static class ModuleScanner {
 
         var bundle = rules.Build();
         var stats = new ScanStats(assemblyTable.Length, serviceTable.Count, bundle.MessageRuleTable.Count,
-            bundle.InnerServiceTable.Count, bundle.EventTable.Count, bundle.TimerTable.Count, spiTable.Count);
+            bundle.InlineTable.Count, bundle.EventTable.Count, bundle.TimerTable.Count, spiTable.Count);
         return new ScanResult(bundle, serviceTable.AsReadOnly(), spiTable.AsReadOnly(), stats);
     }
 
@@ -47,11 +47,11 @@ public static class ModuleScanner {
 
     private sealed class RuleCollector(string sourceId) {
         private readonly List<MessageRule> _messageTable = [];
-        private readonly List<InnerServiceRule> _innerServiceTable = [];
+        private readonly List<InlineRule> _inlineTable = [];
         private readonly List<EventBinding> _eventTable = [];
         private readonly List<TimerRule> _timerTable = [];
 
-        internal ModuleBundle Build() => new(sourceId, _messageTable.AsReadOnly(), _innerServiceTable.AsReadOnly(),
+        internal ModuleBundle Build() => new(sourceId, _messageTable.AsReadOnly(), _inlineTable.AsReadOnly(),
             _eventTable.AsReadOnly(), _timerTable.AsReadOnly());
 
         // 读取模块的默认优先级和聊天范围，再逐个扫描方法。
@@ -113,14 +113,16 @@ public static class ModuleScanner {
                     case RegexMatchAttribute regex:
                         Add(MessageMatchType.Regex, [regex.Pattern], regex.CaseSensitive, timeout: regex.TimeoutMs);
                         break;
-                    case InnerServiceAttribute inner:
-                        _innerServiceTable.Add(new(inner.Prefix, sourceId, type, method, DIModuleActivator.Default));
+                    case InlineAttribute inner:
+                        _inlineTable.Add(new InlineRule(inner.Prefix, sourceId, type, method,
+                            DIModuleActivator.Default));
                         break;
                     case EventListenerAttribute listener:
-                        _eventTable.Add(new(listener.EventType, sourceId, type, method, DIModuleActivator.Default));
+                        _eventTable.Add(new EventBinding(listener.EventType, sourceId, type, method,
+                            DIModuleActivator.Default));
                         break;
                     case ScheduleAttribute schedule:
-                        _timerTable.Add(new(sourceId, type, method, schedule.IsClock, schedule.IntervalSeconds,
+                        _timerTable.Add(new TimerRule(sourceId, type, method, schedule.IsClock, schedule.IntervalSeconds,
                             schedule.ClockTime, schedule.RepeatCount, DIModuleActivator.Default));
                         break;
                 }
@@ -128,8 +130,8 @@ public static class ModuleScanner {
 
             void Add(MessageMatchType matchType, ImmutableArray<string> patterns, bool sensitive,
                 bool wholeWord = false, int timeout = 200) =>
-                _messageTable.Add(new(sourceId, type, method, DIModuleActivator.Default, priority, scope, matchType, patterns,
-                    sensitive, wholeWord, timeout));
+                _messageTable.Add(new MessageRule(sourceId, type, method, DIModuleActivator.Default,
+                    priority, scope, matchType, patterns, sensitive, wholeWord, timeout));
         }
     }
 }

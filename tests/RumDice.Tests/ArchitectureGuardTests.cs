@@ -2,6 +2,9 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RumDice.Core;
@@ -9,6 +12,7 @@ using RumDice.Core.Startup;
 using RumDice.Framework;
 using RumDice.Module;
 using Xunit;
+using Platform = RumDice.Framework.Platform;
 
 namespace RumDice.Tests;
 
@@ -30,6 +34,225 @@ public sealed class ArchitectureGuardTests {
             string relative = Path.GetRelativePath(codeRoot, file).Replace('\\', '/');
             yield return (relative, File.ReadAllText(file));
         }
+    }
+
+    private static IEnumerable<(string Path, string Source)> ProjectSources() {
+        string root = FindCodeRoot();
+        var files = new[] { "Framework", "Core", "Module", "Test", "tests/RumDice.Tests" }
+            .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(root, folder), "*.cs", SearchOption.AllDirectories))
+            .Concat(Directory.EnumerateFiles(root, "*.cs"));
+        foreach (string file in files) {
+            string path = Path.GetRelativePath(root, file);
+            if (path.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj"))
+                continue;
+
+            yield return (path, File.ReadAllText(file));
+        }
+    }
+
+    [Fact]
+    public void TopLevelTypesUseSeparateMatchingFiles() {
+        var violations = new List<string>();
+        foreach (var (path, source) in ProjectSources()) {
+            if (!MatchesTypeFile(Path.GetFileNameWithoutExtension(path), source))
+                violations.Add($"{path} → {string.Join(", ", TopLevelNames(source))}");
+        }
+        if (violations.Count > 0)
+            Assert.Fail(string.Join(Environment.NewLine, violations));
+    }
+
+    [Fact]
+    public void PositionalRecordsKeepInstanceDataInTheParameterList() {
+        var violations = new List<string>();
+        foreach (var (path, source) in ProjectSources()) {
+            foreach (string name in ComplexPositionalRecords(source))
+                violations.Add($"{path} → {name} 应显式声明构造函数和属性");
+        }
+        if (violations.Count > 0)
+            Assert.Fail(string.Join(Environment.NewLine, violations));
+    }
+
+    private static IEnumerable<string> ComplexPositionalRecords(string source) {
+        var root = CSharpSyntaxTree.ParseText(source).GetRoot();
+        foreach (var recordType in root.DescendantNodes().OfType<RecordDeclarationSyntax>()) {
+            if (recordType.ParameterList is null)
+                continue;
+            foreach (var member in recordType.Members) {
+                if (member.Modifiers.Any(SyntaxKind.StaticKeyword) || member.Modifiers.Any(SyntaxKind.ConstKeyword))
+                    continue;
+                if (member is BaseFieldDeclarationSyntax or BasePropertyDeclarationSyntax or ConstructorDeclarationSyntax) {
+                    yield return recordType.Identifier.ValueText;
+                    break;
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("record Data(int Id); record struct Key(int Value);", "")]
+    [InlineData("record Entry(int Id) { public static Entry Default => new(0); }", "")]
+    [InlineData("record Entry { public int Id { get; init; } }", "")]
+    [InlineData("record Entry(int Id) { public int Id { get; init; } = Math.Abs(Id); }", "Entry")]
+    [InlineData("record Entry(int Id) { public Entry() : this(0) { } }", "Entry")]
+    [InlineData("class Outer { record struct Item(int Id) { private int count; } }", "Item")]
+    [InlineData("record Rule(string Id) { public string Name => Id; }", "Rule")]
+    public void RecordGuardDistinguishesDataFromCustomInitialization(string source, string expected) =>
+        Assert.Equal(expected, string.Join(",", ComplexPositionalRecords(source)));
+
+    private static bool MatchesTypeFile(string name, string source) {
+        var declarations = TopLevelNames(source).ToArray();
+        if (declarations.Length == 0)
+            return true;
+        if (declarations[0] != name)
+            return false;
+        if (declarations.Length == 1)
+            return true;
+        if (declarations.Length != 2 || declarations[1] != name + "Extensions")
+            return false;
+
+        // 同文件的第二个声明必须是专属静态扩展类。兼容 this 参数和 C# 14 扩展块。
+        var tokens = SyntaxFactory.ParseTokens(source).ToArray();
+        int index = Enumerable.Range(2, tokens.Length - 2)
+            .FirstOrDefault(i => tokens[i].ValueText == declarations[1]
+                && tokens[i - 1].IsKind(SyntaxKind.ClassKeyword)
+                && tokens[i - 2].IsKind(SyntaxKind.StaticKeyword));
+        if (index == 0)
+            return false;
+
+        bool foundReceiver = false;
+        for (int i = index + 1; i < tokens.Length - 1; i++) {
+            if (tokens[i].Text == "extension" && tokens[i + 1].Kind() is SyntaxKind.OpenParenToken or SyntaxKind.LessThanToken) {
+                // extension<T>(Container<T> value) 也要检查实际接收类型。
+                i = Array.FindIndex(tokens, i + 1, t => t.IsKind(SyntaxKind.OpenParenToken));
+                if (i < 0)
+                    return false;
+            } else if (!tokens[i].IsKind(SyntaxKind.OpenParenToken) || !tokens[i + 1].IsKind(SyntaxKind.ThisKeyword)) {
+                continue;
+            }
+
+            var parameters = SyntaxFactory.ParseParameterList(source, tokens[i].SpanStart, consumeFullText: false);
+            var receiver = parameters.Parameters.FirstOrDefault()?.Type;
+            var receiverName = receiver switch {
+                SimpleNameSyntax simple => simple.Identifier.ValueText,
+                QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                _ => null
+            };
+            if (receiverName != name)
+                return false;
+            foundReceiver = true;
+        }
+        return foundReceiver;
+    }
+
+    [Theory]
+    [InlineData("enum A { One } static class AExtensions { extension(A a) { public int Value => (int)a; } }", true)]
+    [InlineData("class A { } static class AExtensions { static void Run(this A a) { } }", true)]
+    [InlineData("class A<T> { } static class AExtensions { extension<T>(A<T> a) { } }", true)]
+    [InlineData("class A { } static class AExtensions { extension(List<A> list) { } }", false)]
+    [InlineData("class A { } class B { }", false)]
+    [InlineData("class A { } static class AExtensions { }", false)]
+    [InlineData("class A { } static class AExtensions { extension(B b) { } }", false)]
+    [InlineData("class A { } static class AExtensions { static void Run(this A a) { } static void Run(this B b) { } }", false)]
+    [InlineData("static class AExtensions { } class A { }", false)]
+    [InlineData("class A { } static class AExtensions { } class B { }", false)]
+    [InlineData("class a { }", false)]
+    public void FileGuardAllowsOnlyMatchingCompanionExtensions(string source, bool expected) {
+        Assert.Equal(expected, MatchesTypeFile("A", source));
+    }
+
+    // 项目锁定的 Roslyn 4.1 无法完整解析主构造函数。按词法跳过类型体，
+    // 保留块级和文件级命名空间中的声明，注释与字符串不参与括号计数。
+    private static IEnumerable<string> TopLevelNames(string source) {
+        int depth = 0;
+        bool inNamespaceHeader = false;
+        var tokens = SyntaxFactory.ParseTokens(source).ToArray();
+        for (int i = 0; i < tokens.Length - 1; i++) {
+            var token = tokens[i];
+            switch (token.Kind()) {
+                case SyntaxKind.NamespaceKeyword:
+                    inNamespaceHeader = true;
+                    break;
+                case SyntaxKind.SemicolonToken:
+                    inNamespaceHeader = false;
+                    break;
+                case SyntaxKind.OpenBraceToken:
+                    if (!inNamespaceHeader)
+                        depth++;
+                    inNamespaceHeader = false;
+                    break;
+                case SyntaxKind.CloseBraceToken:
+                    if (depth > 0)
+                        depth--;
+                    break;
+                case SyntaxKind.DelegateKeyword when depth == 0:
+                    if (SyntaxFactory.ParseMemberDeclaration(source, token.SpanStart, consumeFullText: false)
+                        is DelegateDeclarationSyntax declaration)
+                        yield return declaration.Identifier.ValueText;
+                    break;
+                case SyntaxKind.ClassKeyword:
+                case SyntaxKind.StructKeyword:
+                case SyntaxKind.InterfaceKeyword:
+                case SyntaxKind.EnumKeyword:
+                case SyntaxKind.IdentifierToken when token.Text == "record":
+                    if (depth == 0 && tokens[i + 1].IsKind(SyntaxKind.IdentifierToken))
+                        yield return tokens[i + 1].ValueText;
+                    break;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("namespace A; class Outer(int x) { private class Nested; }", "Outer")]
+    [InlineData("namespace A { class First { } } namespace B { enum Second { } }", "First,Second")]
+    [InlineData("record struct Id(int Value); internal record Entry; // class Comment", "Id,Entry")]
+    [InlineData("delegate Task<int> Work(); interface IWorker<T> where T : class { }", "Work,IWorker")]
+    public void FileGuardRecognizesTopLevelDeclarations(string source, string expected) {
+        Assert.Equal(expected, string.Join(",", TopLevelNames(source)));
+    }
+
+    [Fact]
+    public void MessageContextDoesNotDependOnPlatformSdksOrLegacyTimeConversion() {
+        string root = FindCodeRoot();
+        var platformSdk = new Regex(@"\b(EleCho|Kook)\s*\.");
+        var context = EnumerateProductionSourceFiles(root, "Framework/Datatype/Context").ToList();
+        Assert.NotEmpty(context);
+        Assert.Empty(context
+            .Where(file => platformSdk.IsMatch(file.Content))
+            .Select(file => file.RelativePath));
+
+        var production = new[] { "Core", "Framework", "Module", "Test" }
+            .SelectMany(layer => EnumerateProductionSourceFiles(root, layer))
+            .Append((RelativePath: "Program.cs", Content: File.ReadAllText(Path.Combine(root, "Program.cs"))));
+        var obsolete = new Regex(@"\bTimeZone\s*\.\s*CurrentTimeZone\b");
+        Assert.Empty(production
+            .Where(file => obsolete.IsMatch(file.Content))
+            .Select(file => file.RelativePath));
+    }
+
+    [Fact]
+    public void ClassificationNamesUseTypeSuffix() {
+        // 只检查项目自己的声明，保留 DateTime.Kind 等外部 API。
+        const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Static |
+            BindingFlags.Public | BindingFlags.NonPublic;
+        var violations = new List<string>();
+        foreach (var type in typeof(Post).Assembly.GetTypes()) {
+            if (type.Namespace?.StartsWith("RumDice.", StringComparison.Ordinal) != true)
+                continue;
+            void Check(string? name) {
+                if (name?.EndsWith("Kind", StringComparison.OrdinalIgnoreCase) == true)
+                    violations.Add($"{type.FullName} / {name}");
+            }
+            Check(type.Name.Split('`')[0]);
+            foreach (var member in type.GetMembers(flags)) {
+                if (member is PropertyInfo or FieldInfo)
+                    Check(member.Name);
+                if (member is MethodBase method) {
+                    foreach (var parameter in method.GetParameters())
+                        Check(parameter.Name);
+                }
+            }
+        }
+        Assert.Empty(violations);
     }
 
     [Fact]
@@ -68,7 +291,7 @@ public sealed class ArchitectureGuardTests {
 
     [Fact]
     public void InvocationLayerDoesNotInterpretRoutingEnums() {
-        var routing = new Regex(@"\b(ChatScope|AllType)\b");
+        var routing = new Regex(@"\b(ChatScope|EventType)\b");
         var violations = EnumerateProductionSourceFiles(FindCodeRoot(), "Framework/Invocation")
             .Where(file => routing.IsMatch(file.Content))
             .Select(file => file.RelativePath);
@@ -157,12 +380,12 @@ public sealed class ArchitectureGuardTests {
         Assert.NotNull(host.Services.GetRequiredService<ReturnWordStore>());
         Assert.NotNull(host.Services.GetRequiredService<IMsgTool>());
         Assert.NotNull(host.Services.GetRequiredService<MatchCenter>());
-        Assert.NotNull(host.Services.GetRequiredService<MessageReceiver>());
+        Assert.NotNull(host.Services.GetRequiredService<PostReceiver>());
         var sender = host.Services.GetRequiredService<MessageSender>();
         Assert.Same(sender, host.Services.GetRequiredService<IMessageSender>());
         var platforms = host.Services.GetServices<IPlatformClient>().ToArray();
-        Assert.IsType<QQClientConnector>(Assert.Single(platforms, client => client.Platform == BotType.QQbot));
-        Assert.IsType<KookClientConnector>(Assert.Single(platforms, client => client.Platform == BotType.KOOKbot));
+        Assert.IsType<QQClientConnector>(Assert.Single(platforms, client => client.Platform == Platform.QQ));
+        Assert.IsType<KookClientConnector>(Assert.Single(platforms, client => client.Platform == Platform.Kook));
         Assert.All(platforms, client => Assert.False(client.IsEnabled));
         Assert.Contains(host.Services.GetServices<IHostedService>(), service => service is Initializer);
         Assert.NotNull(host.Services.GetRequiredService<IRumTimer>());
@@ -183,23 +406,14 @@ public sealed class ArchitectureGuardTests {
     }
 
     [Fact]
-    public void MsgHelperHandlesStatelessPrefixStrippingAndPacketCreation() {
-        var groupPost = new GroupMsg { MsgType = MsgType.Group, BotType = BotType.KOOKbot, GroupID = 1001, Msg = ".draw  牌堆A" };
-        Assert.Equal(MsgType.Group, MsgHelper.GetMsgType(groupPost));
-        Assert.Equal(".draw  牌堆A", MsgHelper.GetTextMsg(groupPost));
-        Assert.Equal("牌堆A", MsgHelper.GetMsgWithoutPrefix(groupPost, "draw"));
-
-        var send = MsgHelper.MakeSend("hello", groupPost, KookMsgType.Text);
-        var kookSend = Assert.IsType<KookSend>(send);
-        Assert.Equal(KookMsgType.Text, kookSend.KookMsgType);
-        Assert.Equal("hello", kookSend.Msg);
-        Assert.Equal(1001L, kookSend.GroupID);
-        Assert.Equal(BotType.KOOKbot, kookSend.BotType);
-
-        var split = MsgHelper.MakeSend(["p1", "p2"], send);
-        Assert.Equal(2, split.Count);
-        Assert.Equal("p1", split[0].Msg);
-        Assert.Equal("p2", split[1].Msg);
-        Assert.All(split, item => Assert.Equal(BotType.KOOKbot, item.BotType));
+    public void FrameworkMessagesAndActionsDoNotExposeSdkTypes() {
+        foreach (var type in new[] { typeof(Message), typeof(BotAction), typeof(Reply), typeof(Target), typeof(Connection), typeof(IMsgTool) }) {
+            var exposed = type.GetMethods()
+                .SelectMany(method => method.GetParameters()
+                    .Select(p => p.ParameterType)
+                    .Append(method.ReturnType));
+            Assert.DoesNotContain(exposed, t => t.Namespace?.StartsWith("Kook") == true ||
+                t.Namespace?.StartsWith("EleCho") == true);
+        }
     }
 }

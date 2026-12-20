@@ -16,7 +16,7 @@ public sealed class DynamicModuleTests {
         public List<string> Calls { get; } = [];
 
         [KeyWordMatch("plugin")]
-        [EventListener(AllType.Honor)]
+        [EventListener(EventType.MessageReceived)]
         public string? Zulu(Post post) {
             Calls.Add("Zulu");
             return null;
@@ -24,14 +24,14 @@ public sealed class DynamicModuleTests {
 
         [KeyWordMatch("plug")]
         [KeyWordMatch("plugin")]
-        [EventListener(AllType.Honor)]
+        [EventListener(EventType.MessageReceived)]
         public void Alpha(Post post) => Calls.Add("Alpha");
 
-        [InnerService("plugin:")]
+        [Inline("plugin:")]
         public string Expand(string input) => input;
 
         [Schedule("18:30:15")]
-        public void Tick(Post post) => Calls.Add(post.GetType().Name);
+        public void Tick(CancellationToken token) => Calls.Add("Token");
 
         [Schedule("18:30:15")]
         public void Tick() => Calls.Add("Tick");
@@ -74,7 +74,7 @@ public sealed class DynamicModuleTests {
         [RegexMatch("x", TimeoutMs = 0)]
         public void Regex(Post post) { }
 
-        [InnerService(" ")]
+        [Inline(" ")]
         public string Inner(string input) => input;
 
         [Schedule(0)]
@@ -120,7 +120,7 @@ public sealed class DynamicModuleTests {
             Assert.Equal(5, rule.Priority);
             Assert.Equal(ChatScope.Group, rule.Scope);
         });
-        Assert.Equal(type, Assert.Single(plugin.InnerServiceTable).DeclaringType);
+        Assert.Equal(type, Assert.Single(plugin.InlineTable).DeclaringType);
         Assert.All(plugin.EventTable, rule => Assert.Equal(type, rule.DeclaringType));
         Assert.All(plugin.TimerTable, rule => Assert.Equal(type, rule.DeclaringType));
 
@@ -136,15 +136,16 @@ public sealed class DynamicModuleTests {
         Assert.Equal("PLUG", result.MatchedText);
         var instance = Assert.IsAssignableFrom<PluginBase>(services.GetRequiredService(type));
         var events = services.GetRequiredService<EventManager>();
-        await events.HandleGroupMessage(new GroupMsg { Msg = "plugin" });
-        await events.HandleEvent(AllType.Honor, new Post());
+        await services.GetRequiredService<MatchCenter>().HandleMessageAsync(TestMessages.Group("plugin"),
+            services.GetRequiredService<ModuleExecutor>());
+        await events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["Alpha", "Alpha", "Zulu"], instance.Calls);
 
         var timer = Assert.IsType<RumTimer>(services.GetRequiredService<IRumTimer>());
         var now = new DateTimeOffset(2030, 10, 15, 18, 30, 15, TimeSpan.Zero);
         timer.RunDue(now);
         timer.RunDue(now);
-        Assert.Equal(["Alpha", "Alpha", "Zulu", "Tick", "Post"], instance.Calls);
+        Assert.Equal(["Alpha", "Alpha", "Zulu", "Tick", "Token"], instance.Calls);
     }
 
     [Fact]
@@ -170,7 +171,7 @@ public sealed class DynamicModuleTests {
         var timeout = bundle.MessageRuleTable.Single(r => r.TimeoutMs == 0);
         Assert.Throws<ArgumentException>(() => f.Manager.Reload(f.Source("bad", timeout)));
         Assert.Throws<ArgumentException>(() => f.Manager.Reload(f.Source("bad") with {
-            InnerServiceTable = bundle.InnerServiceTable
+            InlineTable = bundle.InlineTable
         }));
         Assert.Equal(3, bundle.TimerTable.Count);
         foreach (var rule in bundle.TimerTable)
