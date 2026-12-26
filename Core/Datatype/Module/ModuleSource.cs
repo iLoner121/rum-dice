@@ -15,7 +15,7 @@ internal sealed class ModuleSource {
 
     /// <summary>为新加载或重载的来源编译方法，保留原始声明。</summary>
     internal static ModuleSource Prepare(ModuleBundle bundle, IModuleActivator activator,
-        ReplyNaming? naming = null, RenderLimits? limits = null) {
+        ReplyRenderer renderer, ReplyNaming? naming = null, RenderLimits? limits = null) {
         var binder = new ReplyBinder(bundle.SourceId, naming ?? new(""), limits ?? new());
         string id = bundle.SourceId;
 
@@ -72,7 +72,7 @@ internal sealed class ModuleSource {
             if (handlers.TryGetValue(key, out var handler))
                 return handler;
 
-            handler = binder.Bind(method, activator, argumentType);
+            handler = binder.Bind(method, activator, argumentType, renderer);
             handlers.Add(key, handler);
             return handler;
         }

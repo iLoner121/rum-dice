@@ -77,10 +77,10 @@ public sealed class CallContextTests {
     }
 
     [Fact]
-    public void EscapesAndOrdinaryNamesDoNotMatchPartialServicePrefixes() {
+    public async Task EscapesAndOrdinaryNamesDoNotMatchPartialServicePrefixes() {
         using var f = new RoutingFixture();
         f.Manager.Load(f.Bundle);
-        Assert.Equal("{roll} rolled {rollId} value(Draw:Special:X)", f.Processor.Expand("{{roll}} {roll} {rollId} {Draw:Special:X}"));
+        Assert.Equal("{roll} rolled {rollId} value(Draw:Special:X)", Assert.Single(await f.Renderer.ExpandAsync("{{roll}} {roll} {rollId} {Draw:Special:X}", default)));
         Assert.Equal(2, f.Log.Disposed);
     }
 }

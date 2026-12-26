@@ -12,9 +12,9 @@
   "ServerConfig": {
     "QQbot": false,
     "KOOKbot": true,
-    "Location": "127.0.0.1",
-    "Port": 8080,
-    "KookToken": "111"
+    "QQAppId": "",
+    "QQAppSecretEnv": "RUMDICE_QQ_APP_SECRET",
+    "KookTokenEnv": "RUMDICE_KOOK_TOKEN"
   },
   "UserConfig": {
     "IsListen": true,

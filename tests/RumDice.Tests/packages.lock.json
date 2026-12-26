@@ -39,66 +39,32 @@
           "Microsoft.Extensions.DependencyModel": "6.0.0"
         }
       },
-      "EleCho.GoCqHttpSdk": {
-        "type": "Transitive",
-        "resolved": "1.0.13",
-        "contentHash": "jMf/J/ZRjWRYG9whXP4mNR8RJbj2Q4NSoyRt4uvLFfr1PSZaSnjZXvvQQSWNIaolFHjjT2Gx001IR9i/x7WOqw=="
-      },
-      "Kook.Net": {
-        "type": "Transitive",
-        "resolved": "0.5.0",
-        "contentHash": "Dspiyv9EIl9I39nWDWM787m3YYdfrubzHROYHfDnAp5RCr0VFYGdEFH1y7dWqQDt01Zz7XEjmjYJGiHEcPpWVw==",
-        "dependencies": {
-          "Kook.Net.Commands": "0.5.0",
-          "Kook.Net.Core": "0.5.0",
-          "Kook.Net.Rest": "0.5.0",
-          "Kook.Net.WebSocket": "0.5.0"
-        }
-      },
-      "Kook.Net.Commands": {
-        "type": "Transitive",
-        "resolved": "0.5.0",
-        "contentHash": "Mau2YOzct5nxveS4aOJwMeXDz2uvhmnCoQF8Y3kCknwt2DvktrVPsryrnRxdecujPAuGR6f++SpUXXemCTeBuQ==",
-        "dependencies": {
-          "Kook.Net.Core": "0.5.0"
-        }
-      },
       "Kook.Net.Core": {
         "type": "Transitive",
-        "resolved": "0.5.0",
-        "contentHash": "tg7oeYAp18xQg5/RTPzFGaxAGzGHDrBXze+hs/60zih4c1A6jI2MzZeAiMaL1ASfz5RerfvmdAOFML1aLz6T3g==",
-        "dependencies": {
-          "System.Linq.Async": "6.0.1"
-        }
+        "resolved": "0.11.5",
+        "contentHash": "qAcuufD//H7Tk4rUbk+ifHd2E3AFQ9Pq6c1MhkyT0E0JcG//lBc6jh38LjZHz3c1W9yWNyQfJ4MwGtR+NYieLw=="
       },
       "Kook.Net.Rest": {
         "type": "Transitive",
-        "resolved": "0.5.0",
-        "contentHash": "V5JeqhZEn4qZsdSsG0aJrBjmKsSpsncUrIIDc3rpoZXf5Kwix8r3lNkjwvR3NWBnZ+llpBb3OWtno5lXw/kwdQ==",
+        "resolved": "0.11.5",
+        "contentHash": "figXnCH8PYyIJtonTYt0dBcA0HqGFfYDrSvcZMsCMLy6Qp3yxUw1FJKCAqhHFloW42ShNjgvx0PyMY3s25JJfg==",
         "dependencies": {
-          "Kook.Net.Core": "0.5.0",
-          "System.Linq.Async": "6.0.1"
+          "Kook.Net.Core": "0.11.5"
         }
       },
       "Kook.Net.WebSocket": {
         "type": "Transitive",
-        "resolved": "0.5.0",
-        "contentHash": "1PKm0GTxMC3+gOd3DCgJYRQabyordPOrqXsjioJB5N43fUAFODMX2xrL1qxlQV2RYNFsU5HwQXr9J8t4HT6SMg==",
+        "resolved": "0.11.5",
+        "contentHash": "9lFP1md5TVxesIbMoEV+t+hYwmLYxqPZZxwJ7BpZ8F1OqqbrKL5xgTnKWeMxRB3G9qQKP8UTLovlJi025CThDw==",
         "dependencies": {
-          "Kook.Net.Core": "0.5.0",
-          "Kook.Net.Rest": "0.5.0",
-          "System.Linq.Async": "6.0.1"
+          "Kook.Net.Core": "0.11.5",
+          "Kook.Net.Rest": "0.11.5"
         }
       },
       "LiteDB": {
         "type": "Transitive",
         "resolved": "5.0.16",
         "contentHash": "DMUYdRlgNbrSlyWzdQ4GqW934ntNHBGWMTNQlOL4hWz8WnveY6V9ZGo2ntPrSATW7kat8v5VoCXGSzToPiwZWw=="
-      },
-      "Microsoft.Bcl.AsyncInterfaces": {
-        "type": "Transitive",
-        "resolved": "6.0.0",
-        "contentHash": "UcSjPsst+DfAdJGVDsu346FX0ci0ah+lw3WRtn18NUwEqRt70HaOQ7lI72vy3+1LxtqI3T5GWwV39rQSrCzAeg=="
       },
       "Microsoft.CodeAnalysis.Analyzers": {
         "type": "Transitive",
@@ -422,18 +388,32 @@
         "resolved": "13.0.3",
         "contentHash": "HrC5BXdl00IP9zeV+0Z848QWPAoCr9P3bDEZguI+gkLcBKAOxix/tLEAAHC+UvDNPv4a2d18lOReHMOagPa+zQ=="
       },
+      "QQBot.Net.Core": {
+        "type": "Transitive",
+        "resolved": "0.2.0",
+        "contentHash": "VEYn/mehHjUe6EZdTkO/B0vhkopq/eRtIPU+GDW3mwRi4eCAXqVq/0zG4g2hvjubX6pyYbC+ayS14UghgxPyaQ=="
+      },
+      "QQBot.Net.Rest": {
+        "type": "Transitive",
+        "resolved": "0.2.0",
+        "contentHash": "b6u8z7whKw1ywFlNdtr7aegn167YcUNEfpm/gTDTJJa24f2iiM9WqA4J2VGKadjJ+oVzOiA3ffaRh89iuSuk+Q==",
+        "dependencies": {
+          "QQBot.Net.Core": "0.2.0"
+        }
+      },
+      "QQBot.Net.WebSocket": {
+        "type": "Transitive",
+        "resolved": "0.2.0",
+        "contentHash": "a/3iBGFLoBLDKNmBbKWtaPQTsBu4GOvf/1F3Q5CIpXb5vrr6Vh8zMV2NZeEJZ1jQl1J6Y2XptKxkpMxjW1jCnA==",
+        "dependencies": {
+          "QQBot.Net.Core": "0.2.0",
+          "QQBot.Net.Rest": "0.2.0"
+        }
+      },
       "System.Diagnostics.EventLog": {
         "type": "Transitive",
         "resolved": "8.0.0-preview.3.23174.8",
         "contentHash": "PqYrJ1kw4wvz4T+oGRbvWMr/8oV7CZRYSRZbowrkF2V8yq97L0r1rYpJwOqpzOk0bcTPyJbjTxOtWoCiRhKu/Q=="
-      },
-      "System.Linq.Async": {
-        "type": "Transitive",
-        "resolved": "6.0.1",
-        "contentHash": "0YhHcaroWpQ9UCot3Pizah7ryAzQhNvobLMSxeDIGmnXfkQn8u5owvpOH0K6EVB+z9L7u6Cc4W17Br/+jyttEQ==",
-        "dependencies": {
-          "Microsoft.Bcl.AsyncInterfaces": "6.0.0"
-        }
       },
       "xunit.abstractions": {
         "type": "Transitive",
@@ -479,11 +459,11 @@
         "type": "Project",
         "dependencies": {
           "CS-Script": "[4.6.5, )",
-          "EleCho.GoCqHttpSdk": "[1.0.13, )",
-          "Kook.Net": "[0.5.0, )",
+          "Kook.Net.WebSocket": "[0.11.5, )",
           "LiteDB": "[5.0.16, )",
           "Microsoft.Extensions.Hosting": "[8.0.0-preview.3.23174.8, )",
-          "Newtonsoft.Json": "[13.0.3, )"
+          "Newtonsoft.Json": "[13.0.3, )",
+          "QQBot.Net.WebSocket": "[0.2.0, )"
         }
       }
     }

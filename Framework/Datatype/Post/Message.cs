@@ -1,6 +1,7 @@
 namespace RumDice.Framework;
 
 public sealed class Message : Post {
+    internal ReplyLink Link { get; }
     public string Id { get; }
     public Sender Sender { get; }
     public ScopeChain ScopeChain { get; }
@@ -24,5 +25,6 @@ public sealed class Message : Post {
         ScopeChain = scopeChain;
         Text = text;
         Target = new Target(connection.Platform, connection.Id, endpointType, address);
+        Link = new ReplyLink(this);
     }
 }

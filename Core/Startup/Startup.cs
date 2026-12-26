@@ -9,8 +9,9 @@ namespace RumDice.Core.Startup;
 
 public class Startup {
     private const string Usage =
-        "Usage: RumDice run|check [--config <absolute-file> | --instance-dir <absolute-directory>]\n" +
-        "       RumDice --help | --version";
+        "Usage: RumDice run|check|probe [--config <absolute-file> | --instance-dir <absolute-directory>]\n" +
+        "       RumDice --help | --version\n" +
+        "QQ: QQAppId + QQAppSecretEnv (environment variable name). KOOK: KookTokenEnv. Both use outbound WebSocket.";
 
     static Task<int> Main(string[] args) =>
         ExecuteAsync(args, AppContext.BaseDirectory, Console.Out, Console.Error);
@@ -39,7 +40,7 @@ public class Startup {
         string mode = args[0];
         LaunchConfiguration config;
         try {
-            config = LaunchConfiguration.Load(configPath, mode == "run");
+            config = LaunchConfiguration.Load(configPath, mode != "check");
         } catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException) {
             string details = ex switch {
                 InvalidDataException invalid => invalid.Message,
@@ -53,22 +54,57 @@ public class Startup {
             return 1;
         }
 
+        if (config.LegacyGateway)
+            error.WriteLine("QQ now uses QQAppId and QQAppSecretEnv. Legacy Location/Port are ignored.");
         if (mode == "check") {
             output.WriteLine($"Configuration OK: {config.ConfigPath}");
             return 0;
         }
 
         try {
+            if (mode == "probe") {
+                using var probe = BuildHost(config, applicationDirectory);
+                var sessions = probe.Services.GetServices<IPlatformClient>().OfType<PlatformSession>().Where(s => s.IsEnabled);
+                return await ProbeAsync(sessions, output);
+            }
             if (runHost is null) {
                 // RunAsync owns disposal, including console lifetime registrations.
-                await BuildHost(config, applicationDirectory).RunAsync();
+                var host = BuildHost(config, applicationDirectory);
+                var initializer = host.Services.GetServices<IHostedService>().OfType<Initializer>().Single();
+                await host.RunAsync();
+                if (initializer.AllPlatformsFailed) {
+                    error.WriteLine("All enabled platforms failed. Check platform diagnostics.");
+                    return 1;
+                }
             } else
                 await runHost(config);
             return 0;
         } catch (Exception) {
-            error.WriteLine($"run: {config.ConfigPath}: Host startup failed. Check the configured directories, platform endpoints and credentials.");
+            error.WriteLine($"{mode}: {config.ConfigPath}: Host startup failed. Check the configured directories, platform endpoints and credentials.");
             return 1;
         }
+    }
+
+    // 仅检查 SDK 就绪，不启动业务模块、定时器、自动回复或发送队列。
+    internal static async Task<int> ProbeAsync(IEnumerable<PlatformSession> sessions, TextWriter output) {
+        var checks = sessions.Select(async session => {
+            string result;
+            try {
+                await session.StartAsync(_ => { });
+                var completed = await Task.WhenAny(session.FirstReady, session.Failure).WaitAsync(TimeSpan.FromSeconds(45));
+                result = completed == session.FirstReady ? "ready" : "failed";
+            } catch (TimeoutException) {
+                result = "timeout";
+            } finally {
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await session.StopAsync(stop.Token);
+            }
+            return (session.ConnectionId, result);
+        });
+        var results = await Task.WhenAll(checks);
+        foreach (var (name, result) in results)
+            output.WriteLine($"{name} {result}");
+        return results.Length > 0 && results.All(r => r.result == "ready") ? 0 : 1;
     }
 
     internal static IHost BuildHost(LaunchConfiguration config, string applicationDirectory,
@@ -94,7 +130,6 @@ public class Startup {
                 services.AddRumModules([typeof(Startup).Assembly], [typeof(IReplyOverrideProvider)]);
                 services.AddSingleton<IPlatformClient, QQClientConnector>();
                 services.AddSingleton<IPlatformClient, KookClientConnector>();
-                services.AddSingleton<MessageProcessor>();
                 services.AddSingleton<MessageSender>();
                 services.AddSingleton<IMessageSender>(provider => provider.GetRequiredService<MessageSender>());
                 services.AddSingleton<PostReceiver>();
@@ -117,7 +152,7 @@ public class Startup {
 
     private static bool TryGetConfigPath(string[] args, string applicationDirectory, out string configPath) {
         configPath = Path.Combine(applicationDirectory, "AppSetting.json");
-        if (args[0] is not ("run" or "check"))
+        if (args[0] is not ("run" or "check" or "probe"))
             return false;
         if (args.Length == 1)
             return true;

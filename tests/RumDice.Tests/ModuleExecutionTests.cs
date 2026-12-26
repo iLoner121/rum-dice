@@ -112,7 +112,7 @@ public sealed class ModuleExecutionTests : IDisposable {
     private readonly ModuleExecutor _executor;
     private readonly EventManager _events;
     private readonly MessageSender _sender;
-    private readonly MessageProcessor _processor;
+    private readonly ReplyRenderer _renderer;
     private readonly ModuleManager _manager;
     private readonly RumTimer _timer;
 
@@ -131,15 +131,14 @@ public sealed class ModuleExecutionTests : IDisposable {
         var factory = _provider.GetRequiredService<IServiceScopeFactory>();
         Assert.True(RuntimeEnv.TryCreate(_temp.Root, new AppSetting(), out var env, out _));
         var texts = new ReplyTextStore(new DataCenter(logger, env!), env!, logger, limits);
-        var renderer = new ReplyRenderer([], factory, limits, logger, texts);
+        _renderer = new ReplyRenderer([], factory, limits, logger, texts);
         var match = new MatchCenter(logger);
-        _processor = new MessageProcessor(renderer);
-        _sender = new MessageSender(env!, _processor, [_client], logger);
+        _sender = new MessageSender(env!, [_client], logger);
         _match = match;
-        _executor = new ModuleExecutor(factory, logger, new ActionExecutor(_sender), renderer, limits);
+        _executor = new ModuleExecutor(factory, logger, new ActionExecutor(_sender), limits);
         _events = new EventManager(_executor, logger);
-        _timer = new RumTimer(_executor, logger, naming, limits);
-        _manager = new ModuleManager(match, _events, _timer, renderer, naming, limits);
+        _timer = new RumTimer(_executor, logger, naming, limits, _renderer);
+        _manager = new ModuleManager(match, _events, _timer, _renderer, naming, limits);
     }
 
     public void Dispose() {
@@ -230,7 +229,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await _sender.SendMessageAsync("reply", TestMessages.Group(), token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await _processor.ProcessAsync([], token));
+            await _renderer.ExpandAsync("", token));
         Assert.Empty(_errors);
     }
 
@@ -335,7 +334,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         CheckFailure("Fail");
         await Dispatch("start", default);
         CheckFailure("FailStart");
-        Assert.Equal("a{service:x}b", await _processor.ExpandAsync("a{service:x}b"));
+        Assert.Equal("a{service:x}b", Assert.Single(await _renderer.ExpandAsync("a{service:x}b", default)));
         var failure = Assert.Single(_errors);
         Assert.DoesNotContain(_state.Failure.Message, failure.Error.ToString());
         Assert.Contains("FailAsync", failure.Message);
@@ -366,7 +365,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         await Dispatch("group", default);
         await Assert.ThrowsAsync<ArgumentException>(() => _events.HandleEvent(EventType.MessageReceived).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => _events.HandleEvent(EventType.Start, TestMessages.Group()).AsTask());
-        Assert.Equal("{service:x}", await _processor.ExpandAsync("{service:x}"));
+        Assert.Equal("{service:x}", Assert.Single(await _renderer.ExpandAsync("{service:x}", default)));
         await Dispatch("timer", default);
         Assert.Equal(3, _errors.Count);
         Assert.Equal(2, _errors.Count(item => item.Error.Message.Contains("null Task")));

@@ -15,12 +15,12 @@ public sealed class TimerItem {
         Action? action,
         TimeOnly? clock,
         long interval,
-        int count, ReplyNaming naming, RenderLimits limits) {
+        int count, ReplyNaming naming, RenderLimits limits, ReplyRenderer renderer) {
         Rule = rule;
         // 独立调用 PrepareSchedules 时，原始规则尚未经过模块注册。
         if (rule is not null)
             Handler = rule.Handler.IsBound && rule.Handler.SourceId == rule.SourceId
-                ? rule.Handler : rule.Bind(naming, limits);
+                ? rule.Handler : rule.Bind(naming, limits, renderer);
         Action = action;
         ParsedClockTime = clock;
         IntervalSeconds = interval;

@@ -75,7 +75,7 @@ public sealed class RoutingTests {
         f.Manager.Load(f.Bundle);
         await f.Dispatch(TestMessages.Direct(".roll"));
         Assert.Equal("rolled", Assert.Single(f.Sender.Sent).Text);
-        Assert.Equal("result=rolled", await f.Processor.ExpandAsync("result={roll}"));
+        Assert.Equal("result=rolled", Assert.Single(await f.Renderer.ExpandAsync("result={roll}", default)));
         Assert.Single(f.Sender.Sent);
     }
 
@@ -94,7 +94,7 @@ public sealed class RoutingTests {
         Assert.Equal(3, f.Log.Disposed);
         Assert.True(f.Match.TryMatchInline("DRAW:Special:x", out var rule));
         Assert.Equal("draw:special:", rule.Prefix);
-        Assert.Equal("value(draw:a+b)", f.Processor.Expand("{draw:a+b}{split}"));
+        Assert.Equal("value(draw:a+b)", Assert.Single(await f.Renderer.ExpandAsync("{draw:a+b}{split}", default)));
         Assert.Equal(4, f.Log.Disposed);
         Assert.Empty(f.Diagnostics);
     }

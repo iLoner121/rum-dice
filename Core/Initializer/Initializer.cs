@@ -13,7 +13,11 @@ public class Initializer(
     MessageSender messageSender,
     IRumLogger logger,
     EventManager eventManager,
-    IRumTimer rumTimer) : IHostedService {
+    IRumTimer rumTimer,
+    IHostApplicationLifetime lifetime) : IHostedService {
+    private readonly PlatformSession[] _sessions = platformClients.OfType<PlatformSession>().Where(c => c.IsEnabled).ToArray();
+    internal bool AllPlatformsFailed { get; private set; }
+
     /// <summary>加载本地数据，完成模块初始化后再启动平台客户端。</summary>
     public async Task StartAsync(CancellationToken token) {
         var settings = env.Setting;
@@ -49,13 +53,26 @@ public class Initializer(
         await Task.WhenAll(tasks);
         // 启动监听器可主动发送，等平台启动后再发送。
         messageSender.Start();
+        if (_sessions.Length > 0 && _sessions.Length == platformClients.Count(c => c.IsEnabled))
+            _ = WatchPlatformsAsync();
+    }
+
+    private async Task WatchPlatformsAsync() {
+        try {
+            await Task.WhenAll(_sessions.Select(s => s.Failure)).WaitAsync(lifetime.ApplicationStopping);
+            AllPlatformsFailed = true;
+            lifetime.StopApplication();
+        } catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) {
+            // 主机正常关闭。
+        }
     }
 
     /// <summary>停止收发队列的定时处理。</summary>
-    public Task StopAsync(CancellationToken token) {
+    public async Task StopAsync(CancellationToken token) {
+        var stopping = _sessions.Select(client => client.StopAsync(token)).ToArray();
         postReceiver.Stop();
         messageSender.Stop();
+        await Task.WhenAll(stopping);
         logger.Info("Initializer", "服务已关闭");
-        return Task.CompletedTask;
     }
 }
