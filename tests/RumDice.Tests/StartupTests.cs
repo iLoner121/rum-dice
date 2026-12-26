@@ -72,9 +72,9 @@ public sealed class StartupTests {
     [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"../outside\"}}", "FileConfig.RepositoryRoot")]
     [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"C:/outside\"}}", "FileConfig.RepositoryRoot")]
     [InlineData("{\"FileConfig\":{\"RepositoryRoot\":\"File/\"}}", "FileConfig.RepositoryRoot")]
-    [InlineData("{\"FileConfig\":{\"ReturnWordTable\":\"../secret.json\"}}", "FileConfig.ReturnWordTable")]
-    [InlineData("{\"FileConfig\":{\"ReturnWordBackup\":\"/etc/passwd\"}}", "FileConfig.ReturnWordBackup")]
-    [InlineData("{\"FileConfig\":{\"DefaultRes\":\"\\\\System\\\\Text\\\\DefaultRes.json\"}}", "FileConfig.DefaultRes")]
+    [InlineData("{\"FileConfig\":{\"ReplyTable\":\"../secret.json\"}}", "FileConfig.ReplyTable")]
+    [InlineData("{\"FileConfig\":{\"ReplyTable\":\"/etc/passwd\"}}", "FileConfig.ReplyTable")]
+    [InlineData("{\"FileConfig\":{\"ReplyTable\":\"\\\\System\\\\Text\\\\ReplyTable.json\"}}", "FileConfig.ReplyTable")]
     public async Task InvalidConfigurationFailsWithSafeDiagnostics(string json, string location) {
         using var temp = new TemporaryDirectory();
         var path = Path.Combine(temp.Root, "AppSetting.json");

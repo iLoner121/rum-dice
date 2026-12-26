@@ -28,9 +28,9 @@ public sealed class ModuleExecutionTests : IDisposable {
             state.Calls.Add("completed");
         }
 
-        public async Task<string> Group(Message post, CancellationToken token) {
+        public async Task<ReplyData> Group(Message post, CancellationToken token) {
             await Wait("group", token);
-            return post.Text + "{split}reply";
+            return ReplyData.From(("text", post.Text)).WithTemplate("result", "{text}{split}reply");
         }
 
         public async ValueTask<IReadOnlyList<Reply>> Private(Message post, CancellationToken token) {
@@ -43,9 +43,14 @@ public sealed class ModuleExecutionTests : IDisposable {
             return new Reply { Text = message.ScopeChain.Current.Id };
         }
 
-        public async ValueTask<string> Expand(string expression, CancellationToken token) {
+        public async ValueTask<ReplyData> Expand(string expression, CancellationToken token) {
             await Wait("expand", token);
-            return expression + "{split}reply";
+            return ReplyData.Template("service:x{split}reply");
+        }
+
+        public Reply[] Templates(Message message) {
+            var reply = new Reply(ReplyData.Template("{service:x}"));
+            return message.Text == "batch" ? [new Reply("first"), reply] : [reply];
         }
 
         public async Task<string> IgnoreCancellation() {
@@ -121,16 +126,20 @@ public sealed class ModuleExecutionTests : IDisposable {
             .AddSingleton(_state)
             .AddScoped<Probe>()
             .BuildServiceProvider(validateScopes: true);
+        var limits = new RenderLimits();
+        var naming = new ReplyNaming("RumDice.Module");
         var factory = _provider.GetRequiredService<IServiceScopeFactory>();
         Assert.True(RuntimeEnv.TryCreate(_temp.Root, new AppSetting(), out var env, out _));
+        var texts = new ReplyTextStore(new DataCenter(logger, env!), env!, logger, limits);
+        var renderer = new ReplyRenderer([], factory, limits, logger, texts);
         var match = new MatchCenter(logger);
-        _processor = new MessageProcessor(match, factory, logger);
+        _processor = new MessageProcessor(renderer);
         _sender = new MessageSender(env!, _processor, [_client], logger);
         _match = match;
-        _executor = new ModuleExecutor(factory, logger, new ActionExecutor(_sender));
+        _executor = new ModuleExecutor(factory, logger, new ActionExecutor(_sender), renderer, limits);
         _events = new EventManager(_executor, logger);
-        _timer = new RumTimer(_executor, logger);
-        _manager = new ModuleManager(match, _events, _timer);
+        _timer = new RumTimer(_executor, logger, naming, limits);
+        _manager = new ModuleManager(match, _events, _timer, renderer, naming, limits);
     }
 
     public void Dispose() {
@@ -150,13 +159,14 @@ public sealed class ModuleExecutionTests : IDisposable {
         new("test", Module, Method(name), false, 1, null, 1, DIModuleActivator.Default);
 
     private static InlineRule Inner(string name) =>
-        new("service", "test", Module, Method(name), DIModuleActivator.Default);
+        new("service:", "test", Module, Method(name), DIModuleActivator.Default);
 
     private static MessageRule Rule(string name, ChatScope scope) =>
         new("test", Module, Method(name), DIModuleActivator.Default, 1, scope, MessageMatchType.Exact, ["command"]);
 
     private static readonly ModuleBundle Bundle = new("test",
-        [Rule("Group", ChatScope.Group), Rule("Private", ChatScope.Private) with { Priority = 2 }],
+        [Rule("Group", ChatScope.Group), Rule("Private", ChatScope.Private) with { Priority = 2 },
+            Rule("Templates", ChatScope.Both) with { PatternTable = ["batch", "expand"] }],
         [Inner("Expand")],
         [Listener(EventType.MessageReceived, "ListenerReply"), Listener(EventType.Start, "Start")],
         [Schedule("Tick"), Schedule("Next")]);
@@ -166,8 +176,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         "private" => _match.HandleMessageAsync(TestMessages.Direct("command"), _executor, token),
         "listener" => _events.HandleEvent(EventType.MessageReceived, TestMessages.Group(), token),
         "start" => _events.HandleEvent(EventType.Start, cancellationToken: token),
-        "expand" => _sender.SendMessageAsync(TestMessages.ToGroup("{service:x}"), token),
-        "batch" => _sender.SendMessageAsync([TestMessages.ToGroup("first"), TestMessages.ToGroup("{service:x}")], token),
+        "expand" or "batch" => _match.HandleMessageAsync(TestMessages.Direct(entry), _executor, token),
         "timer" => _timer.RunDueAsync(DateTimeOffset.Now.AddMinutes(1), token),
         _ => throw new ArgumentException(entry)
     };
@@ -187,7 +196,10 @@ public sealed class ModuleExecutionTests : IDisposable {
         var pending = Dispatch(entry, cancellation.Token);
         Assert.False(pending.IsCompleted);
         Assert.Equal([firstCall], _state.Calls);
-        Assert.Equal(cancellation.Token, Assert.Single(_state.Tokens));
+        if (entry is "batch" or "expand")
+            Assert.True(Assert.Single(_state.Tokens).CanBeCanceled);
+        else
+            Assert.Equal(cancellation.Token, Assert.Single(_state.Tokens));
         await _sender.DrainOnceAsync(applyDelay: false);
         Assert.Empty(_client.Sent);
 
@@ -195,12 +207,14 @@ public sealed class ModuleExecutionTests : IDisposable {
         await pending;
         if (entry == "timer")
             Assert.Equal(["tick", "completed", "disposed", "next", "completed", "disposed"], _state.Calls);
+        else if (entry is "batch" or "expand")
+            Assert.Equal([firstCall, "completed", "disposed", "disposed"], _state.Calls);
         else
             Assert.Equal([firstCall, "completed", "disposed"], _state.Calls);
         await _sender.DrainOnceAsync(applyDelay: false);
         Assert.Equal(expected, string.Join('|', _client.Sent.Select(s => s.Text)));
         if (entry == "group")
-            Assert.All(_client.Sent, send => Assert.Equal(TestMessages.Group().Target, send.Target));
+            Assert.All(_client.Sent, reply => Assert.Equal(TestMessages.Group().Target, reply.Target));
         Assert.Empty(_errors);
     }
 
@@ -244,7 +258,7 @@ public sealed class ModuleExecutionTests : IDisposable {
     public async Task CancellationStopsLateRepliesAndRemainingListenersEvenWhenModuleIgnoresToken(string entry) {
         using var cancellation = new CancellationTokenSource();
         _manager.Load(Bundle with {
-            MessageRuleTable = [Rule("IgnoreCancellation", ChatScope.Group)],
+            MessageRuleTable = [Rule("IgnoreCancellation", ChatScope.Group), Bundle.MessageRuleTable.Last()],
             EventTable = [Listener(EventType.Start, "IgnoreStartCancellation"), Listener(EventType.Start, "Start")],
             InlineTable = [Inner("IgnoreCancellation")]
         });
@@ -253,7 +267,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         cancellation.Cancel();
         _state.Release.SetResult();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
-        Assert.Equal(["entered", "disposed"], _state.Calls);
+        Assert.Equal(entry == "batch" ? ["entered", "disposed", "disposed"] : new[] { "entered", "disposed" }, _state.Calls);
         Assert.Empty(_errors);
         await _sender.DrainOnceAsync(applyDelay: false);
         Assert.Empty(_client.Sent);
@@ -321,8 +335,11 @@ public sealed class ModuleExecutionTests : IDisposable {
         CheckFailure("Fail");
         await Dispatch("start", default);
         CheckFailure("FailStart");
-        Assert.Equal("ab", await _processor.ExpandAsync("a{service}b"));
-        CheckFailure("FailAsync");
+        Assert.Equal("a{service:x}b", await _processor.ExpandAsync("a{service:x}b"));
+        var failure = Assert.Single(_errors);
+        Assert.DoesNotContain(_state.Failure.Message, failure.Error.ToString());
+        Assert.Contains("FailAsync", failure.Message);
+        _errors.Clear();
         await Dispatch("timer", default);
         CheckFailure("FailTick");
         Assert.Equal(4, _state.Calls.Count(c => c == "disposed"));
@@ -349,10 +366,11 @@ public sealed class ModuleExecutionTests : IDisposable {
         await Dispatch("group", default);
         await Assert.ThrowsAsync<ArgumentException>(() => _events.HandleEvent(EventType.MessageReceived).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => _events.HandleEvent(EventType.Start, TestMessages.Group()).AsTask());
-        Assert.Equal("", await _processor.ExpandAsync("{service}"));
+        Assert.Equal("{service:x}", await _processor.ExpandAsync("{service:x}"));
         await Dispatch("timer", default);
         Assert.Equal(3, _errors.Count);
-        Assert.All(_errors, item => Assert.Contains("null Task", item.Error.Message));
+        Assert.Equal(2, _errors.Count(item => item.Error.Message.Contains("null Task")));
+        Assert.Single(_errors, item => item.Error is RenderException);
         await _sender.DrainOnceAsync(applyDelay: false);
         Assert.Empty(_client.Sent);
     }
@@ -378,7 +396,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         _state.Release.SetResult();
         await pending;
         await _sender.DrainOnceAsync(false);
-        Assert.Equal(["first", "second", "morning", "first", "second"], _client.Sent.Select(send => send.Text));
+        Assert.Equal(["first", "second", "morning", "first", "second"], _client.Sent.Select(reply => reply.Text));
         Assert.Empty(_errors);
     }
 
@@ -391,7 +409,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         await Dispatch("timer", default);
         Assert.IsType(error, Assert.Single(_errors).Error);
         await _sender.DrainOnceAsync(false);
-        Assert.Equal(["first", "second"], _client.Sent.Select(send => send.Text));
+        Assert.Equal(["first", "second"], _client.Sent.Select(reply => reply.Text));
     }
 
     [Fact]

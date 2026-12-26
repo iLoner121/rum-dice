@@ -14,28 +14,33 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
     private readonly MessageSender _sender;
     private readonly IHost _host;
     private readonly EventManager _events;
-    private readonly ReturnWordStore _replies;
 
     public BuiltInModuleTests() {
         string config = Path.Combine(_temp.Root, "AppSetting.json");
         File.WriteAllText(config, """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""");
-        WriteResource("System/Text/ReturnWordTable.json", """
+        WriteResource("System/Text/ReplyTable.json", """
             {
-              "fileType": "ReturnWordTable",
-              "table": {
-                "RumDice.Module.IDeckManager.DrawCard": { "default": "抽牌结果：{0}" },
-                "RumDice.Module.IDeckManager.DeckList": { "default": "共{牌堆数量}个：\n{牌堆列表}" },
-                "RumDice.Module.ICharacterManager.ShowCharacterList": { "default": "角色：\n{0}" },
-                "RumDice.Module.ICharacterManager.CharacterChange": { "default": "切换完成" },
-                "RumDice.Module.IExample.TestEcho": { "default": "回声：{0}" },
-                "RumDice.Module.IExample.TestKeyWord2": { "default": "KW2：{0}" }
+              "fileType":"ReplyTable",
+              "table":{
+                "Example.TestEcho":"回声：{text}",
+                "Example.TestKeyWord2":"KW2：{result}",
+                "DeckManager.DeckList":"共{count}个：{decks}",
+                "DeckManager.DrawCard":"{deck}：{result}"
               }
             }
             """);
-        WriteResource("System/Text/DefaultRes.json", """{"fileType":"ReturnWordTable","table":{}}""");
-        WriteResource("Deck/AllDeck.json", """{"fileType":"Deck","table":{"塔罗":["愚者"],"a+b":["符号牌"]}}""");
+        WriteResource("Deck/AllDeck.json", """
+            {"fileType":"Deck","table":{"塔罗":["愚者"],"a+b":["符号牌"],"_隐藏":["秘密"],"_合并":["(0%)旧"],"_保留":["原有"]}}
+            """);
+        WriteResource("Deck/Extra.json", """
+            {
+              "fileType":"Deck",
+              "table":{"牌面":["(0%)空","(1%){draw:塔罗}{split}"],"空":[],"非法":["(-1%)无效"],"_合并":["新"],"_保留":["(0%)忽略"],"套牌":["(0%)空"]},
+              "templates":{"套牌":["抽到{draw:隐藏}和{draw:合并}"],"_循环":["{draw:循环}"]}
+            }
+            """);
         WriteResource("Character/CharacterList.json", """
-            {"fileType":"CharacterList","table":{"小雨":{"name":"小雨","table":{"问候":"你好"}}}}
+            {"fileType":"CharacterList","table":{"旧角色":{"name":"旧角色","table":{"Example.TestEcho":"old"}}}}
             """);
 
         _host = Startup.BuildHost(LaunchConfiguration.Load(config, run: false), _temp.Root, services => {
@@ -44,7 +49,6 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
         });
         _sender = _host.Services.GetRequiredService<MessageSender>();
         _events = _host.Services.GetRequiredService<EventManager>();
-        _replies = _host.Services.GetRequiredService<ReturnWordStore>();
     }
 
     private void WriteResource(string relativePath, string json) {
@@ -55,7 +59,7 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
 
     public async Task InitializeAsync() {
         await _host.Services.GetRequiredService<DataCenter>().ScanAll();
-        await _replies.LoadAsync([]);
+        _host.Services.GetRequiredService<ReplyTextStore>().Load();
         await _events.HandleEvent(EventType.Start);
     }
 
@@ -76,43 +80,61 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
     }
 
     [Fact]
-    public async Task DeckManagerListsDecksAndExpandsDrawTemplateBeforeSending() {
+    public async Task DeckManagerListsDecksAndDrawsOnceBeforeSending() {
         await SendPrivateAsync("牌堆");
-        Assert.Contains("塔罗", Assert.Single(_platform.Sent).Text);
+        Assert.Equal("共4个：塔罗\na+b\n牌面\n套牌", Assert.Single(_platform.Sent).Text);
         _platform.Sent.Clear();
         await SendPrivateAsync(".draw 塔罗");
-        Assert.Equal("抽牌结果：愚者", Assert.Single(_platform.Sent).Text);
+        Assert.Equal("塔罗：愚者", Assert.Single(_platform.Sent).Text);
         _platform.Sent.Clear();
-        await SendPrivateAsync(".draw a+b");
-        Assert.Equal("抽牌结果：符号牌", Assert.Single(_platform.Sent).Text);
+        await SendPrivateAsync("  。DrAw  %a+b  ");
+        Assert.Equal("a+b：符号牌", Assert.Single(_platform.Sent).Text);
     }
 
     [Fact]
-    public async Task CharacterManagerOnlyListsAndSwitchesCharactersInGroups() {
-        var original = _replies.ActiveReturnWordTable;
+    public async Task RemovedCharacterCommandsCannotChangeReplies() {
         await SendPrivateAsync(".CharacterList");
-        await SendPrivateAsync("小雨.CharacterChange");
-        Assert.Empty(_platform.Sent);
-        Assert.Same(original, _replies.ActiveReturnWordTable);
-
+        await SendPrivateAsync("旧角色.CharacterChange");
         await SendGroupAsync(".CharacterList");
-        Assert.Contains("1 小雨", Assert.Single(_platform.Sent).Text);
-        _platform.Sent.Clear();
-        await SendGroupAsync("小雨.CharacterChange");
-        Assert.Equal("切换完成", Assert.Single(_platform.Sent).Text);
-        Assert.Equal("你好", _replies.ActiveReturnWordTable!.table["问候"]["default"]);
+        await SendGroupAsync("旧角色.CharacterChange");
+        Assert.Empty(_platform.Sent);
+        await SendGroupAsync("echo hi");
+        Assert.Equal("回声：hi", Assert.Single(_platform.Sent).Text);
     }
 
     [Fact]
-    public async Task ExampleAppliesPriorityExpandsEchoAndReturnsBatches() {
+    public async Task ExplicitDeckTemplatesExpandInCommandsAndInlineWithCycleProtection() {
+        await SendGroupAsync(".draw 套牌");
+        Assert.Equal("套牌：抽到秘密和新", Assert.Single(_platform.Sent).Text);
+        var processor = _host.Services.GetRequiredService<MessageProcessor>();
+        Assert.Equal("原有", processor.Expand("{draw:保留}"));
+        Assert.Equal("抽到秘密和新", processor.Expand("{draw:套牌}"));
+        Assert.Equal("{draw:循环}", processor.Expand("{draw:循环}"));
+    }
+
+    [Fact]
+    public async Task DrawnRawTextIsNeverReevaluatedAndInvalidDecksAreSkipped() {
+        await SendGroupAsync("draw 牌面");
+        await SendGroupAsync(".draw 空");
+        await SendGroupAsync(".draw 非法");
+        Assert.Equal(["牌面：{draw:塔罗}{split}", "没有这个名字的牌堆哦", "没有这个名字的牌堆哦"],
+            _platform.Sent.Select(r => r.Text));
+        var processor = _host.Services.GetRequiredService<MessageProcessor>();
+        Assert.Equal("秘密", processor.Expand("{DRAW:隐藏}"));
+        Assert.Equal("{draw:塔罗}{split}", processor.Expand("{draw:牌面}"));
+        Assert.Equal("{draw:不存在}", processor.Expand("{draw:不存在}"));
+    }
+
+    [Fact]
+    public async Task ExampleAppliesPriorityPreservesEchoAndReturnsBatches() {
         await SendPrivateAsync(".prefixtest hello");
         Assert.Equal("KW2：TestKeyWord2的参数", Assert.Single(_platform.Sent).Text);
         _platform.Sent.Clear();
         await SendPrivateAsync("echo {echotest}");
-        Assert.Equal("回声：很高兴程序运行一切正常", Assert.Single(_platform.Sent).Text);
+        Assert.Equal("回声：{echotest}", Assert.Single(_platform.Sent).Text);
         _platform.Sent.Clear();
         await SendPrivateAsync("replytest");
-        Assert.Equal("KW2：TestKeyWord3的参数", Assert.Single(_platform.Sent).Text);
+        Assert.Equal("TestKeyWord3的参数", Assert.Single(_platform.Sent).Text);
         Assert.Equal(TestMessages.Direct().Target, Assert.Single(_platform.Sent).Target);
     }
 }

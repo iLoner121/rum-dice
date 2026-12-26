@@ -8,6 +8,7 @@ internal sealed class RoutingFixture : IDisposable {
     public CallLog Log { get; } = new();
     public RecordingSender Sender { get; } = new();
     public List<string> Diagnostics { get; } = [];
+    public ReplyRenderer Renderer { get; }
     public MatchCenter Match { get; }
     public ModuleManager Manager { get; }
     public ModuleExecutor Executor { get; }
@@ -18,23 +19,33 @@ internal sealed class RoutingFixture : IDisposable {
     public ModuleBundle Bundle { get; }
     private readonly ServiceProvider _provider;
 
-    public RoutingFixture() {
-        var logger = InterfaceStub.Create<IRumLogger>((method, _) => {
-            if (method.Name is "Error" or "Warn")
+    public List<string> Messages { get; } = [];
+    public IRumLogger Logger { get; }
+    public RoutingFixture(RenderLimits? limits = null, params IReplyOverrideProvider[] providers) {
+        var logger = InterfaceStub.Create<IRumLogger>((method, args) => {
+            if (method.Name is "Error" or "Warn") {
                 Diagnostics.Add(method.Name);
+                Messages.Add($"{args![0]} {args[1]}");
+            }
             return null;
         });
+        Logger = logger;
         _provider = new ServiceCollection()
             .AddSingleton(Log)
             .AddRumModules([typeof(EchoModule).Assembly])
             .BuildServiceProvider(validateScopes: true);
+        limits ??= new();
+        var naming = new ReplyNaming("RumDice.Module");
+        var env = RuntimeEnv.Create(AppContext.BaseDirectory, new AppSetting());
+        var texts = new ReplyTextStore(new DataCenter(logger, env), env, logger, limits);
         var factory = _provider.GetRequiredService<IServiceScopeFactory>();
+        Renderer = new ReplyRenderer(providers, factory, limits, logger, texts);
         Match = new MatchCenter(logger);
-        Executor = new ModuleExecutor(factory, logger, new ActionExecutor(Sender.Client));
+        Executor = new ModuleExecutor(factory, logger, new ActionExecutor(Sender.Client), Renderer, limits);
         Events = new EventManager(Executor, logger);
-        Timer = new RumTimer(Executor, logger);
-        Processor = new MessageProcessor(Match, factory, logger);
-        Manager = new ModuleManager(Match, Events, Timer);
+        Timer = new RumTimer(Executor, logger, naming, limits);
+        Processor = new MessageProcessor(Renderer);
+        Manager = new ModuleManager(Match, Events, Timer, Renderer, naming, limits);
         Bundle = _provider.GetRequiredService<ModuleBundle>();
     }
 

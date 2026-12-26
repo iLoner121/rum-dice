@@ -10,7 +10,7 @@ public sealed class MessageSender(
     IEnumerable<IPlatformClient> platformClients,
     IRumLogger logger) : IMessageSender, IDisposable {
     private readonly FrozenDictionary<string, IPlatformClient> _clientTable = BuildClientTable(platformClients);
-    private readonly ConcurrentQueue<Reply> _sendQueue = new();
+    private readonly ConcurrentQueue<Reply> _replyQueue = new();
     private readonly object _timerLock = new();
     private Timer? _sendTimer;
     private CancellationTokenSource? _timerCancellation;
@@ -31,28 +31,30 @@ public sealed class MessageSender(
     public ValueTask SendMessageAsync(string text, Message source, CancellationToken cancellationToken = default) =>
         SendMessageAsync(new Reply { Text = text, Target = source.Target }, cancellationToken);
 
-    public async ValueTask SendMessageAsync(Reply send, CancellationToken cancellationToken = default) {
+    public async ValueTask SendMessageAsync(Reply reply, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(send);
-        ArgumentNullException.ThrowIfNull(send.Target, nameof(Reply.Target));
-        Enqueue(await processor.ProcessAsync(send, cancellationToken), cancellationToken);
+        ArgumentNullException.ThrowIfNull(reply);
+        ArgumentNullException.ThrowIfNull(reply.Target, nameof(Reply.Target));
+        ArgumentNullException.ThrowIfNull(reply.Text, nameof(Reply.Text));
+        Enqueue(await processor.ProcessAsync(reply, cancellationToken), cancellationToken);
     }
 
     // 先检查整批目标，避免错误的主动发送引发模板执行或部分入队。
-    public async ValueTask SendMessageAsync(IReadOnlyList<Reply> sends, CancellationToken cancellationToken = default) {
+    public async ValueTask SendMessageAsync(IReadOnlyList<Reply> replyList, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(sends);
-        foreach (var send in sends) {
-            ArgumentNullException.ThrowIfNull(send);
-            ArgumentNullException.ThrowIfNull(send.Target, nameof(Reply.Target));
+        ArgumentNullException.ThrowIfNull(replyList);
+        foreach (var reply in replyList) {
+            ArgumentNullException.ThrowIfNull(reply);
+            ArgumentNullException.ThrowIfNull(reply.Target, nameof(Reply.Target));
+            ArgumentNullException.ThrowIfNull(reply.Text, nameof(Reply.Text));
         }
-        Enqueue(await processor.ProcessAsync(sends, cancellationToken), cancellationToken);
+        Enqueue(await processor.ProcessAsync(replyList, cancellationToken), cancellationToken);
     }
 
     private void Enqueue(List<Reply> segments, CancellationToken token) {
         token.ThrowIfCancellationRequested();
         foreach (var segment in segments)
-            _sendQueue.Enqueue(segment);
+            _replyQueue.Enqueue(segment);
     }
 
     /// <summary>启动定时发送，按配置间隔检查队列。</summary>
@@ -100,7 +102,7 @@ public sealed class MessageSender(
 
         try {
             var config = env.Setting.UserConfig;
-            while (!_sendQueue.IsEmpty) {
+            while (!_replyQueue.IsEmpty) {
                 if (applyDelay) {
                     int min = config.MinDuration;
                     int max = Math.Max(min, config.MaxDuration);
@@ -111,16 +113,16 @@ public sealed class MessageSender(
 
                 // 等待期间若停止，保留尚未交给平台的包。
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!_sendQueue.TryDequeue(out var send))
+                if (!_replyQueue.TryDequeue(out var reply))
                     break;
-                var target = send.Target!;
+                var target = reply.Target!;
                 try {
                     if (!_clientTable.TryGetValue(target.ConnectionId, out var client) ||
                         client.Platform != target.Platform || !client.IsEnabled) {
                         logger.Warn("MessageSender", $"连接 {target.ConnectionId} 未注册、平台不匹配或未启用，跳过发送");
                         continue;
                     }
-                    await client.SendAsync(send, cancellationToken);
+                    await client.SendAsync(reply, cancellationToken);
                 } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                     throw;
                 } catch (Exception ex) {

@@ -21,16 +21,21 @@ public sealed class EventManager(ModuleExecutor executor, IRumLogger logger) {
         Volatile.Write(ref _listenerTable, nextTable);
 
     /// <summary>依次等待同一事件的所有监听器。</summary>
-    public async ValueTask HandleEvent(EventType type, Post? post = null, CancellationToken cancellationToken = default) {
+    public ValueTask HandleEvent(EventType type, Post? post = null, CancellationToken cancellationToken = default) =>
+        HandleEvent(type, post, executor.CreateHistory(DispatchType.Event), cancellationToken);
+
+    internal async ValueTask HandleEvent(EventType type, Post? post, CallHistory history, CancellationToken cancellationToken) {
+        var listeners = Volatile.Read(ref _listenerTable).GetValueOrDefault(type);
         if (type.ParameterType != post?.GetType())
             throw new ArgumentException($"事件 {type} 的参数不匹配", nameof(post));
-        if (!Volatile.Read(ref _listenerTable).TryGetValue(type, out var listeners)) {
+        if (listeners.IsDefaultOrEmpty) {
             cancellationToken.ThrowIfCancellationRequested();
             logger.Debug("EventManager", $"事件{type}无对应监听");
             return;
         }
         logger.Info("EventManager", $"已接到{type}类型事件，开始分发");
+        var extra = new Dictionary<string, object?> { [nameof(Context.EventType)] = type };
         foreach (var binding in listeners)
-            await executor.InvokeAsync(binding.Handler, post, cancellationToken);
+            await executor.InvokeAsync(binding.Handler, post, history, CallType.Event, extra, cancellationToken);
     }
 }

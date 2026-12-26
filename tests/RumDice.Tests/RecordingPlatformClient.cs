@@ -18,10 +18,10 @@ internal sealed class RecordingPlatformClient(Platform platform, bool enabled = 
         return ValueTask.CompletedTask;
     }
 
-    public async ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
+    public async ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
         if (BeforeSend is not null)
-            await BeforeSend(send);
-        Sent.Add(send);
+            await BeforeSend(reply);
+        Sent.Add(reply);
     }
 }

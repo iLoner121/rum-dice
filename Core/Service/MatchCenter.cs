@@ -21,6 +21,8 @@ public sealed class MatchCenter(IRumLogger logger) {
         var innerRules = sourceTable.SelectMany(source => source.Bundle.InlineTable);
         foreach (var rule in innerRules) {
             ArgumentException.ThrowIfNullOrWhiteSpace(rule.Prefix);
+            if (!TemplateParser.ValidName(rule.Prefix))
+                throw new InvalidOperationException($"内置服务名称无效 {rule.SourceId} / {rule.Method.Name}");
             if (!innerTable.TryAdd(rule.Prefix, rule))
                 throw new InvalidOperationException(
                     $"内置服务前缀 '{rule.Prefix}' 冲突：{innerTable[rule.Prefix].SourceId} 与 {rule.SourceId}");
@@ -34,7 +36,8 @@ public sealed class MatchCenter(IRumLogger logger) {
     internal void Commit(MatchIndex nextIndex) => Volatile.Write(ref _index, nextIndex);
 
     /// <summary>会话类型仅用于过滤规则，所有聊天方法都接收 Message。</summary>
-    internal ValueTask HandleMessageAsync(Message message, ModuleExecutor executor, CancellationToken token = default) {
+    internal ValueTask HandleMessageAsync(Message message, ModuleExecutor executor, CancellationToken token = default,
+        CallHistory? history = null) {
         token.ThrowIfCancellationRequested();
         Func<MessageRule, bool>? filter = message.ScopeChain.Current.Type switch {
             ScopeType.Direct => static rule => (rule.Scope & ChatScope.Private) != 0,
@@ -44,7 +47,12 @@ public sealed class MatchCenter(IRumLogger logger) {
         if (filter is null || !TryMatchMessage(message.Text, out var result, filter))
             return ValueTask.CompletedTask;
 
-        return executor.InvokeAsync(result.Rule.Handler, message, token);
+        int? start = result.Rule.Type == MessageMatchType.Prefix
+            ? message.Text.Length - message.Text.AsSpan().TrimStart().Length + result.MatchedText.Length : null;
+        var match = new CommandMatchInfo(result.MatchedText, start);
+        history ??= executor.CreateHistory(DispatchType.Message);
+        return executor.InvokeAsync(result.Rule.Handler, message, history, CallType.MessageMatch,
+            new() { [nameof(Context.Match)] = match }, token);
     }
 
     /// <summary>按优先级查找首条通过过滤的规则，保留命中的原文。</summary>

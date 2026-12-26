@@ -80,7 +80,7 @@ public sealed class MessageModelAndConversionTests {
         var reply = TestMessages.ToGroup("one(split)two");
         reply.SetFeature(quote);
         using var f = new RoutingFixture();
-        var parts = f.Processor.Process(reply);
+        var parts = f.Processor.Split(reply.Text!, reply);
         parts[0].SetFeature(new Sender("2", "other"));
         Assert.Same(quote, parts[1].GetFeature<Sender>());
         Assert.Same(quote, reply.GetFeature<Sender>());
@@ -157,7 +157,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal(new Target(Platform.QQ, "qq2", "group", "42"), post.Target);
         using var f = new RoutingFixture();
         var reply = new Reply { Text = "one(split)two", Target = post.Target, ReplyToId = post.Id };
-        var segments = f.Processor.Process(reply);
+        var segments = f.Processor.Split(reply.Text!, reply);
         var (address, first) = QQClientConnector.BuildMessage(segments[0]);
         Assert.Equal(42, address);
         Assert.Equal(-12, Assert.IsType<CqReplyMsg>(first[0]).Id);
@@ -228,7 +228,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal(grouped ? new Scope(ScopeType.Category, "7") : null, group.ScopeChain.Find(ScopeType.Category));
         Assert.Equal(new Target(Platform.Kook, "kook2", "channel", (ulong.MaxValue - 1).ToString()), group.Target);
         using var f = new RoutingFixture();
-        var parts = f.Processor.Process(new Reply { Text = "one(split)two", Target = group.Target, ReplyToId = group.Id });
+        var parts = f.Processor.Split("one(split)two", new Reply { Text = "one(split)two", Target = group.Target, ReplyToId = group.Id });
         Assert.Equal(Source, KookClientConnector.BuildQuote(parts[0])?.QuotedMessageId);
         Assert.Null(KookClientConnector.BuildQuote(parts[1]));
         Assert.Empty(_warnings);

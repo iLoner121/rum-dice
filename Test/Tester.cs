@@ -19,7 +19,6 @@ namespace RumDice.Test {
                 new Sender("2", "tester"), ScopeChain.Single(new Scope(ScopeType.Group, "1")), text, "group", "1"));
 
             SendGroup("decklist 显示牌堆");
-            SendGroup(".CharacterList");
             for (int i = 0; i < 100; i++) {
                 SendGroup(Random.Shared.Next(1, 6) switch {
                     1 => "Echo echo测试信息" + i,
@@ -29,8 +28,6 @@ namespace RumDice.Test {
                     _ => "replytest"
                 });
             }
-            SendGroup("丝莉洛德.CharacterChange");
-            SendGroup("故障机器人.CharacterChange");
             SendGroup(".draw 蛞蝓猫的道具");
             await Task.Delay(100000);
         }

@@ -14,7 +14,9 @@ internal sealed class ModuleSource {
     }
 
     /// <summary>为新加载或重载的来源编译方法，保留原始声明。</summary>
-    internal static ModuleSource Prepare(ModuleBundle bundle, IModuleActivator activator) {
+    internal static ModuleSource Prepare(ModuleBundle bundle, IModuleActivator activator,
+        ReplyNaming? naming = null, RenderLimits? limits = null) {
+        var binder = new ReplyBinder(bundle.SourceId, naming ?? new(""), limits ?? new());
         string id = bundle.SourceId;
 
         // 同一方法的多个特性可在本次注册中共用委托。
@@ -45,8 +47,7 @@ internal sealed class ModuleSource {
 
         InlineRule BindInline(InlineRule rule) => rule with {
             SourceId = id,
-            Handler = rule.Handler.Bind(activator,
-                ModuleMethodInvoker.CompileInline(id, rule.DeclaringType, rule.Method))
+            Handler = binder.BindInline(rule.Handler, activator)
         };
 
         // 事件声明决定参数类型。
@@ -71,8 +72,7 @@ internal sealed class ModuleSource {
             if (handlers.TryGetValue(key, out var handler))
                 return handler;
 
-            var invoker = ModuleMethodInvoker.CompileHandler(id, method.DeclaringType, method.Method, argumentType);
-            handler = method.Bind(activator, invoker);
+            handler = binder.Bind(method, activator, argumentType);
             handlers.Add(key, handler);
             return handler;
         }

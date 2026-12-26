@@ -6,7 +6,10 @@ namespace RumDice.Core;
 public sealed class ModuleManager(
     MatchCenter matchCenter,
     EventManager eventManager,
-    IRumTimer rumTimer) {
+    IRumTimer rumTimer,
+    ReplyRenderer renderer,
+    ReplyNaming naming,
+    RenderLimits limits) {
     private readonly object _syncLock = new();
     private OrderedDictionary<string, ModuleSource> _sourceTable = new(StringComparer.Ordinal);
 
@@ -50,7 +53,7 @@ public sealed class ModuleManager(
 
             activator ??= previous?.Activator ?? DIModuleActivator.Default;
             var staging = new OrderedDictionary<string, ModuleSource>(_sourceTable, StringComparer.Ordinal) {
-                [id] = ModuleSource.Prepare(bundle, activator)
+                [id] = ModuleSource.Prepare(bundle, activator, naming, limits)
             };
             Publish(staging);
         }
@@ -62,10 +65,13 @@ public sealed class ModuleManager(
         var nextListeners = eventManager.PrepareListeners(staging.Values);
         var nextSchedules = rumTimer.PrepareSchedules(staging.Values.SelectMany(s => s.Bundle.TimerTable).ToArray());
 
-        // 三份数据都准备成功后再替换，校验失败时继续使用旧规则。
+        var catalog = new InlineCatalog(nextIndex.InlineTable.Select(r => new InlineBinding(r.SourceId, r.Prefix, r.Handler)));
+
+        // 全部准备成功后依次推送。各入口自行读取当前规则，不等待正在执行的模块。
         rumTimer.CommitSchedules(nextSchedules);
         eventManager.CommitListeners(nextListeners);
         matchCenter.Commit(nextIndex);
+        renderer.Catalog = catalog;
         _sourceTable = staging;
     }
 }

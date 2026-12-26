@@ -38,6 +38,6 @@ public sealed record TimerRule {
     }
 
     /// <summary>校验定时方法并绑定到指定来源的激活器。</summary>
-    internal ModuleMethod<CompiledHandler> Bind(string sourceId, IModuleActivator activator) =>
-        Handler.Bind(activator, ModuleMethodInvoker.CompileHandler(sourceId, DeclaringType, Method, null));
+    internal ModuleMethod<CompiledHandler> Bind(ReplyNaming naming, RenderLimits limits) =>
+        new ReplyBinder(SourceId, naming, limits).Bind(Handler, Activator, null);
 }

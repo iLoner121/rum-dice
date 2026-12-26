@@ -46,17 +46,17 @@ public sealed class DataTests {
 
         string root = Path.Combine(temp.Root, "repository");
         string deckDir = Directory.CreateDirectory(Path.Combine(root, "Deck")).FullName;
-        string charDir = Directory.CreateDirectory(Path.Combine(root, "Character")).FullName;
+        string configDir = Directory.CreateDirectory(Path.Combine(root, "Config")).FullName;
 
         string bomFile = Path.Combine(deckDir, "AllDeck.json");
-        string noBomFile = Path.Combine(charDir, "bot.json");
+        string noBomFile = Path.Combine(configDir, "bot.json");
         string plainFile = Path.Combine(deckDir, "plain.json");
 
         File.WriteAllText(bomFile,
             """{"fileType":"Deck","readType":3,"remark":"牌堆","table":{"main":["a","b"]}}""",
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         File.WriteAllText(noBomFile,
-            """{"fileType":"Character","name":"故障机器人","table":{"draw":"抽牌"}}""",
+            """{"fileType":"Document","Text":"样例"}""",
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.WriteAllText(plainFile,
             """{"custom":["x","y"]}""",
@@ -70,7 +70,7 @@ public sealed class DataTests {
         await data.ScanAll();
 
         Assert.Empty(data.GetFileIssues());
-        Assert.Equal(["Character/bot.json", "Deck/AllDeck.json", "Deck/plain.json"], data.GetFilePaths());
+        Assert.Equal(["Config/bot.json", "Deck/AllDeck.json", "Deck/plain.json"], data.GetFilePaths());
 
         var deck = Assert.IsType<Deck>(data.ReadFile<Deck>("Deck/AllDeck.json"));
         Assert.Equal(["a", "b"], deck.table["main"]);
@@ -78,9 +78,8 @@ public sealed class DataTests {
         Assert.True(data.TryReadFile<Deck>("Deck/AllDeck", out var normalizedDeck));
         Assert.Equal("牌堆", normalizedDeck!.remark);
 
-        var character = Assert.IsType<Character>(data.ReadFile<Character>("Character/bot.json"));
-        Assert.Equal("故障机器人", character.name);
-        Assert.Null(character.remark);
+        var document = Assert.IsType<Document>(data.ReadFile<Document>("Config/bot.json"));
+        Assert.Equal("样例", document.Text);
 
         var plain = Assert.IsType<Dictionary<string, List<string>>>(data.ReadFile<Dictionary<string, List<string>>>("Deck/plain.json"));
         Assert.Equal(["x", "y"], plain["custom"]);
@@ -88,9 +87,7 @@ public sealed class DataTests {
         var decksByType = data.ReadFilesByType<Deck>();
         Assert.Single(decksByType);
         Assert.Equal(["a", "b"], decksByType[0].table["main"]);
-        var charsByType = data.ReadFilesByType<Character>();
-        Assert.Single(charsByType);
-        Assert.Equal("故障机器人", charsByType[0].name);
+        Assert.Equal("样例", Assert.Single(data.ReadFilesByType<Document>()).Text);
 
         // Mixed directory cleanly separates declared Deck from unwrapped dictionary.
         var plainDecks = data.ReadFilesInDirectory<Dictionary<string, List<string>>>("Deck");
@@ -173,7 +170,7 @@ public sealed class DataTests {
         await data.ScanAll();
 
         // Declared vs different declared -> TypeMismatch.
-        Assert.False(data.TryReadFile<ReturnWordTable>("typed.json", out var wrongType));
+        Assert.False(data.TryReadFile<ReplyTable>("typed.json", out var wrongType));
         Assert.Null(wrongType);
         Assert.Contains(logs, l => l.Contains(nameof(DataFileIssueType.TypeMismatch)) && l.Contains("typed.json"));
 
@@ -494,54 +491,5 @@ public sealed class DataTests {
         Assert.Empty(data.ReadFilesInDirectory<Document>("/Deck"));
         Assert.Empty(data.GetFilePaths("\\Deck"));
         Assert.Empty(data.GetFilePaths("/Deck"));
-    }
-
-    [Fact]
-    public async Task ReturnWordStoreLoadsAndReloadsReturnWordsInMemoryWithoutModifyingDiskFiles() {
-        using var temp = new TemporaryDirectory();
-
-        string textDir = Directory.CreateDirectory(Path.Combine(temp.Root, "File", "System", "Text")).FullName;
-        string primaryPath = Path.Combine(textDir, "ReturnWordTable.json");
-        string backupPath = Path.Combine(textDir, "ReturnWordBackup.json");
-        string defaultPath = Path.Combine(textDir, "DefaultRes.json");
-
-        File.WriteAllText(primaryPath,
-            """{"fileType":"ReturnWordTable","readType":3,"table":{"cmd.a":{"default":"primary-a"}}}""",
-            new UTF8Encoding(false));
-        File.WriteAllText(backupPath,
-            """{"fileType":"ReturnWordTable","readType":1,"table":{"cmd.a":{"default":"backup-a"}}}""",
-            new UTF8Encoding(false));
-        File.WriteAllText(defaultPath,
-            """{"fileType":"ReturnWordTable","table":{"cmd.b":{"default":"default-b"}}}""",
-            new UTF8Encoding(false));
-
-        byte[] primaryBytes = File.ReadAllBytes(primaryPath);
-        byte[] backupBytes = File.ReadAllBytes(backupPath);
-        byte[] defaultBytes = File.ReadAllBytes(defaultPath);
-
-        var settings = new AppSetting();
-        var env = RuntimeEnv.Create(temp.Root, settings);
-        var logger = InterfaceStub.Create<IRumLogger>((_, _) => null);
-        var dataCenter = new DataCenter(logger, env);
-        await dataCenter.ScanAll();
-
-        var store = new ReturnWordStore(dataCenter, env, logger);
-
-        await store.LoadAsync(["cmd.a", "cmd.b"], new Dictionary<string, string> { ["a"] = "cmd.a" });
-        Assert.NotNull(store.ActiveReturnWordTable);
-        Assert.Equal("primary-a", store.ActiveReturnWordTable!.table["cmd.a"]["default"]);
-        Assert.Equal("{0}", store.ActiveReturnWordTable.table["cmd.b"]["default"]);
-        Assert.True(store.TryResolveCommandKey("a", out var resolved));
-        Assert.Equal("cmd.a", resolved);
-
-        var customRes = new ReturnWordTable();
-        customRes.table["cmd.a"] = new Dictionary<string, string> { ["default"] = "persona-a" };
-        await store.ReLoadRes(customRes, "Test");
-        Assert.Equal("persona-a", store.ActiveReturnWordTable!.table["cmd.a"]["default"]);
-        Assert.Equal("default-b", store.ActiveReturnWordTable.table["cmd.b"]["default"]);
-
-        Assert.Equal(primaryBytes, File.ReadAllBytes(primaryPath));
-        Assert.Equal(backupBytes, File.ReadAllBytes(backupPath));
-        Assert.Equal(defaultBytes, File.ReadAllBytes(defaultPath));
     }
 }

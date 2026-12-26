@@ -4,10 +4,11 @@ namespace RumDice.Framework;
 public sealed class ActionExecutor(IMessageSender sender) {
     internal ValueTask ExecuteAsync(IReadOnlyList<BotAction> actions, Target? defaultTarget, CancellationToken token) {
         token.ThrowIfCancellationRequested();
-        if (actions.Count == 0)
-            return ValueTask.CompletedTask;
+        return SubmitAsync(Prepare(actions, defaultTarget, null), token);
+    }
 
-        var replies = new List<Reply>(actions.Count);
+    internal static List<Reply> Prepare(IReadOnlyList<BotAction> actions, Target? defaultTarget, ReplyDefinition? definition) {
+        var replyList = new List<Reply>(actions.Count);
         foreach (var action in actions) {
             switch (action) {
                 case null:
@@ -19,7 +20,13 @@ public sealed class ActionExecutor(IMessageSender sender) {
                             throw new InvalidOperationException("没有消息来源，发送动作必须指定目标");
                         reply = reply with { Target = defaultTarget };
                     }
-                    replies.Add(reply);
+                    if (reply.Data is { } data) {
+                        if (definition == null || definition.RequiredTable.Any(n => !data.ValueTable.ContainsKey(n)))
+                            throw new RenderException(ReplyFailureType.MissingField);
+                    } else {
+                        ArgumentNullException.ThrowIfNull(reply.Text);
+                    }
+                    replyList.Add(reply);
                     break;
 
                 default:
@@ -27,6 +34,13 @@ public sealed class ActionExecutor(IMessageSender sender) {
             }
         }
 
-        return replies.Count == 0 ? ValueTask.CompletedTask : sender.SendMessageAsync(replies, token);
+        return replyList;
+    }
+
+    internal ValueTask SubmitAsync(List<Reply> replyList, CancellationToken token) {
+        token.ThrowIfCancellationRequested();
+        if (replyList.Exists(r => r.Text == null))
+            throw new InvalidOperationException("不能发送未渲染的数据回复");
+        return replyList.Count == 0 ? ValueTask.CompletedTask : sender.SendMessageAsync(replyList, token);
     }
 }

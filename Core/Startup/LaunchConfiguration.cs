@@ -40,8 +40,7 @@ internal sealed record LaunchConfiguration {
         ValidateLogLevel(logging, "Level");
         ValidateLogLevel(logging, "OutputLevel");
         var files = ReadSection(json, "FileConfig");
-        ValidateTypes(files, "FileConfig", JTokenType.String,
-            "RepositoryRoot", "ReturnWordTable", "ReturnWordBackup", "DefaultRes");
+        ValidateTypes(files, "FileConfig", JTokenType.String, "RepositoryRoot", "ReplyTable");
 
         var settings = json.ToObject<AppSetting>()!;
         ValidateRange(settings.UserConfig);
@@ -55,9 +54,7 @@ internal sealed record LaunchConfiguration {
                 _ => new InvalidDataException("Instance directory is invalid.")
             };
         }
-        ValidateDataFilePath("FileConfig.ReturnWordTable", settings.FileConfig.ReturnWordTable);
-        ValidateDataFilePath("FileConfig.ReturnWordBackup", settings.FileConfig.ReturnWordBackup);
-        ValidateDataFilePath("FileConfig.DefaultRes", settings.FileConfig.DefaultRes);
+        ValidateDataFilePath("FileConfig.ReplyTable", settings.FileConfig.ReplyTable);
 
         if (run && (server?.GetValue("QQbot", StringComparison.OrdinalIgnoreCase) is null ||
                     server.GetValue("KOOKbot", StringComparison.OrdinalIgnoreCase) is null))

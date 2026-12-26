@@ -43,7 +43,7 @@ public sealed class MessagePipelineTests : IDisposable {
         await sender.SendMessageAsync([TestMessages.ToGroup("three"), TestMessages.ToGroup("four")]);
         await sender.DrainOnceAsync(false);
         Assert.Empty(kook.Sent);
-        Assert.Equal(["one", "two", "three", "four"], qq.Sent.Select(item => item.Text));
+        Assert.Equal(["one(split)two", "three", "four"], qq.Sent.Select(item => item.Text));
         Assert.Equal("-2", qq.Sent[0].ReplyToId);
         Assert.Null(qq.Sent[1].ReplyToId);
         Assert.Equal("one(split)two", reply.Text);
@@ -61,7 +61,7 @@ public sealed class MessagePipelineTests : IDisposable {
     public async Task MissingDisabledAndFailingPlatformsDoNotBlockSubsequentSends() {
         var disabled = new RecordingPlatformClient(Platform.Kook, false);
         var qq = new RecordingPlatformClient(Platform.QQ) {
-            BeforeSend = send => send.Text == "fail"
+            BeforeSend = reply => reply.Text == "fail"
                 ? ValueTask.FromException(new IOException("send failed"))
                 : ValueTask.CompletedTask
         };
@@ -86,6 +86,10 @@ public sealed class MessagePipelineTests : IDisposable {
         await Assert.ThrowsAsync<ArgumentNullException>(() => sender.SendMessageAsync(invalid).AsTask());
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
             sender.SendMessageAsync([TestMessages.ToGroup("first"), invalid]).AsTask());
+        var data = new Reply(ReplyData.From("pending")) { Target = TestMessages.Group().Target };
+        await Assert.ThrowsAsync<ArgumentNullException>(() => sender.SendMessageAsync(data).AsTask());
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            sender.SendMessageAsync([TestMessages.ToGroup("first"), data]).AsTask());
         await sender.SendMessageAsync([]);
         await sender.DrainOnceAsync(false);
         Assert.Empty(client.Sent);
@@ -108,7 +112,7 @@ public sealed class MessagePipelineTests : IDisposable {
     public async Task BusySenderPreventsReentryWithoutBlockingOtherInstances() {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = new RecordingPlatformClient(Platform.QQ) {
-            BeforeSend = send => send.Text == "one" ? new ValueTask(release.Task) : ValueTask.CompletedTask
+            BeforeSend = reply => reply.Text == "one" ? new ValueTask(release.Task) : ValueTask.CompletedTask
         };
         var second = new RecordingPlatformClient(Platform.QQ);
         using var a = CreateSender(first);
@@ -189,9 +193,9 @@ public sealed class MessagePipelineTests : IDisposable {
         }
         public void MessageReceived(Message message) => Calls.Add(message.ScopeChain.Current.Type.ToString());
 
-        public string Send(Post post) {
+        public ReplyData Send(Post post) {
             Calls.Add("reply");
-            return "牌面{split}{draw:测试}";
+            return ReplyData.Template("牌面{split}{draw:测试}");
         }
 
         public static ModuleBundle Bundle() {
@@ -214,10 +218,14 @@ public sealed class MessagePipelineTests : IDisposable {
         using var sender = CreateSender(a, b);
         var probe = new Probe();
         using var provider = new ServiceCollection().AddSingleton(probe).BuildServiceProvider();
-        var executor = new ModuleExecutor(provider.GetRequiredService<IServiceScopeFactory>(), _logger, new ActionExecutor(sender));
+        var limits = new RenderLimits();
+        var factory = provider.GetRequiredService<IServiceScopeFactory>();
+        var texts = new ReplyTextStore(new DataCenter(_logger, _env), _env, _logger, limits);
+        var renderer = new ReplyRenderer([], factory, limits, _logger, texts);
+        var executor = new ModuleExecutor(factory, _logger, new ActionExecutor(sender), renderer, limits);
         var events = new EventManager(executor, _logger);
         var match = new MatchCenter(_logger);
-        var manager = new ModuleManager(match, events, _routing.Timer);
+        var manager = new ModuleManager(match, events, _routing.Timer, renderer, new ReplyNaming("RumDice.Module"), limits);
         var type = typeof(Probe);
         var method = type.GetMethod(nameof(Probe.Twice))!;
         var listener = new EventBinding(EventType.MessageReceived, "probe", type, method, DIModuleActivator.Default);
@@ -279,9 +287,9 @@ public sealed class MessagePipelineTests : IDisposable {
         }
 
         Assert.Equal(["start", "Direct", "reply", "Channel", "reply"], probe.Calls);
-        Assert.Equal(["ready", "牌面", "愚者"], qq.Sent.Select(send => send.Text));
-        Assert.All(qq.Sent, send => Assert.Equal(TestMessages.Direct().Target, send.Target));
-        Assert.Equal(["牌面", "愚者"], kook.Sent.Select(send => send.Text));
-        Assert.All(kook.Sent, send => Assert.Equal(new Target(Platform.Kook, "kook", "channel", "22"), send.Target));
+        Assert.Equal(["ready", "牌面", "愚者"], qq.Sent.Select(reply => reply.Text));
+        Assert.All(qq.Sent, reply => Assert.Equal(TestMessages.Direct().Target, reply.Target));
+        Assert.Equal(["牌面", "愚者"], kook.Sent.Select(reply => reply.Text));
+        Assert.All(kook.Sent, reply => Assert.Equal(new Target(Platform.Kook, "kook", "channel", "22"), reply.Target));
     }
 }

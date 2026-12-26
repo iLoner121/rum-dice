@@ -41,7 +41,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Folder Include="File\System\Text\" />
+    <None Update="File/Deck/AllDeck.json" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="File/System/Text/ReplyTable.json" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

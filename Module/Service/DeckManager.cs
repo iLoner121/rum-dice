@@ -1,187 +1,108 @@
-using CSScriptLib;
-using RumDice.Framework;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Runtime.ExceptionServices;
-using System.Runtime.InteropServices.ComTypes;
-using System.Text;
+using System.Globalization;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using RumDice.Framework;
 
-namespace RumDice.Module {
-    [RumModule]
-    public class DeckManager {
-        // 该实例仅用于初始化，平时会被设为null
-        private Deck? deck;
-        private readonly DataCenter _dataCenter;
-        private readonly IRumLogger _logger;
-        private readonly IMsgTool _msgTool;
+namespace RumDice.Module;
 
-        public DeckManager(
-            DataCenter dataCenter,
-            IRumLogger logger,
-            IMsgTool msgTool) {
-            _dataCenter = dataCenter;
-            _logger = logger;
-            _msgTool = msgTool;
+[RumModule(ServiceLifetime.Singleton)]
+public sealed class DeckManager(DataCenter dataCenter, IRumLogger logger) {
+    private readonly record struct Entry(string Text, bool IsTemplate);
+    private sealed record Card(string Text, bool IsTemplate, long UpperBound);
+    private sealed record DeckIndex(Dictionary<string, Card[]> Cards, string Names, int Count);
+    private static readonly Regex Weight = new(@"\((-?[0-9]+)%\)", RegexOptions.NonBacktracking);
+    private volatile DeckIndex _index = new(new(StringComparer.Ordinal), "", 0);
+
+    // 从同一份扫描快照建立可供命令和 Inline 共用的索引，不回写汇总文件。
+    [EventListener(EventType.Start)]
+    public void Initialize() {
+        var merged = new Dictionary<string, HashSet<Entry>>(StringComparer.Ordinal);
+        foreach (var source in dataCenter.ReadFilesByType<Deck>()) {
+            Merge(source.table, false);
+            Merge(source.Templates, true);
         }
 
-        // 按牌面标注的权重抽取一张牌。
-        string DrawWithWeight(List<string> list) {
-            List<int> weight = new();
-            List<string> cards = new();
-            // 识别文本中的权重项（无权重默认为1）
-            string pattern = @"\((.*?)%\)";
-            foreach (var s in list) {
-                var match = Regex.Match(s, pattern).Groups[1].Value;
-                int w;
-                if (int.TryParse(match, out w)) {
-                    cards.Add(s.Replace("(" + match + "%)", ""));
-                    weight.Add(w);
-                } else {
-                    w = 1;
-                    cards.Add(s);
-                    weight.Add(w);
-                }
-            }
-            // 计算总权重值
-            int weightAll = 0;
-            foreach (int w in weight) {
-                if (w < 0) {
-                    _logger.Warn("DrawCard", "权重数值出错");
-                    return "";
-                }
-                weightAll += w;
-            }
-            // 求得加权随机数
-            int add = 0;
-            int n = new Random().Next(1, weightAll + 1);
-            for (int i = 0; i < weight.Count; i++) {
-                add += weight[i];
-                if (n <= add) {
-                    return cards[i];
-                }
-            }
-            return null;
-        }
-
-        /// <summary>列出公开牌堆，跳过以下划线开头的牌堆。</summary>
-        [ExactMatch("deck", "牌堆")]
-        [KeyWordMatch("decklist", "显示牌堆", Mode = MatchMode.Contains, WholeWord = true)]
-        public string DeckList(Message message) {
-            if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
-                return "牌堆出错了哦！";
-            string decklist = "";
-            int count= 0;
-            foreach(var name in d.table.Keys) {
-                if (name.StartsWith("_"))
+        void Merge(Dictionary<string, List<string>>? table, bool isTemplate) {
+            if (table is null)
+                return;
+            foreach (var (name, values) in table) {
+                if (string.IsNullOrWhiteSpace(name) || values is null)
                     continue;
-                decklist += name;
-                decklist += "\n";
-                count++;
-            }
-            var pl = new Dictionary<string, string>();
-            pl.Add("牌堆列表", decklist);
-            pl.Add("牌堆数量", ""+count);
-            return _msgTool.GenerateMsg("RumDice.Module.IDeckManager.DeckList", pl);
-        }
-
-        /// <summary>解析抽卡命令，生成交给内置服务展开的表达式。</summary>
-        [CommandMatch("draw", AllowBare = true)]
-        public string DrawCard(Message message) {
-            var msg = message.Text;
-            var deckname = _msgTool.GetMsgWithoutPrefix(msg, "draw");
-            bool isRepeat = false;
-            if(deckname.StartsWith('%')) {
-                isRepeat = true;
-                deckname = deckname.Substring(1);
-            }
-            // 查找是否有该牌堆
-            if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
-                return "牌堆出错了哦！";
-            if(!d.table.ContainsKey(deckname)) {
-                return "没有这个名字的牌堆哦";
-            }
-            // 将回复字符串的结果替换为内置服务
-            string res = "{" + (isRepeat ? "%draw:" : "draw:") + deckname + "}";
-            return _msgTool.GenerateMsg("RumDice.Module.IDeckManager.DrawCard", new List<string> { res });
-        }
-
-        /// <summary>按表达式中的牌堆名抽牌，返回牌面文本。</summary>
-        [Inline("draw:")]
-        public string DrawCard(string command) {
-            if (!_dataCenter.TryReadFile<Deck>("Deck/AllDeck.json", out var d) || d is null)
-                return "";
-            var deckname = _msgTool.GetMsgWithoutPrefix(command, "draw:");
-
-            // 寻找匹配牌组
-            foreach (var t in d.table) {
-                string key = t.Key;
-                if (key.StartsWith("_")&&!deckname.StartsWith('_'))
-                    key = key.Substring(1);
-
-                if (key.Equals(deckname)) {
-                    return DrawWithWeight(t.Value);
-                }
-            }
-
-            return "";
-        }
-
-
-        /// <summary>启动时将各牌堆合并到汇总牌堆，同名牌堆去重。</summary>
-        [EventListener(EventType.Start)]
-        public void Initialize() {
-            // 牌堆地址默认值
-            const string allDeckPath = "Deck/AllDeck.json";
-
-            if (!_dataCenter.TryReadFile<Deck>(allDeckPath, out var aggregate) || aggregate is null)
-                return;
-            deck = aggregate;
-
-            // 添加初始牌堆
-            if (deck.table.Count == 0) {
-                deck.table.Add("朗姆骰", new List<string> {
-                    "赛高！",
-                    "崭新营业！",
-                    "肝到通宵！",
-                    "肝到通宵！",
-                    "肝到通宵！",
-                    "肝到通宵！",
-                    "肝到通宵！！！",
-                });
-            }
-            // 设置remark
-            deck.remark = (deck.remark == null||deck.remark==string.Empty) ? "汇总牌堆" : deck.remark;
-            // 用本地其他牌堆的内容填补汇总牌堆
-            var otherDeck = _dataCenter.ReadFilesByType<Deck>();
-            foreach(var item in otherDeck) {
-                foreach (var sd in item.table) {
-                    // 如果有相同的牌堆名称，则将内容不保留重复项地合并
-                    if (deck.table.ContainsKey(sd.Key)) {
-                        deck.table[sd.Key] = deck.table[sd.Key].Union(sd.Value).ToList<string>();
-                    } else {
-                        deck.table.Add(sd.Key, sd.Value);
-                    }
-                }
-            }
-
-            deck = null;
-        }
-
-        /// <summary>将同名牌堆合并去重，其余牌堆直接加入。</summary>
-        public void MergeDeck(object obj) {
-            if (obj is not Dictionary<string,List<string>> d)
-                return;
-            foreach (var item in d) {
-                // 如果有相同的牌堆名称，则将内容不保留重复项地合并
-                if (deck.table.ContainsKey(item.Key)) {
-                    deck.table[item.Key] = deck.table[item.Key].Union(item.Value).ToList<string>();
-                } else {
-                    deck.table.Add(item.Key, item.Value);
-                }
+                if (!merged.TryGetValue(name, out var entries))
+                    merged.Add(name, entries = new());
+                foreach (var value in values)
+                    entries.Add(new(value, isTemplate));
             }
         }
+
+        var decks = new Dictionary<string, Card[]>(StringComparer.Ordinal);
+        foreach (var (name, values) in merged) {
+            var cards = Compile(values);
+            if (cards.Length == 0) {
+                logger.Warn("DeckManager", "牌堆为空或权重无效，已跳过");
+                continue;
+            }
+            decks.Add(name, cards);
+        }
+        var names = decks.Keys.Where(name => !name.StartsWith('_')).ToArray();
+        _index = new(decks, string.Join("\n", names), names.Length);
+    }
+
+    private static Card[] Compile(HashSet<Entry> values) {
+        long total = 0;
+        var cards = new List<Card>();
+        foreach (var (value, isTemplate) in values) {
+            if (string.IsNullOrEmpty(value))
+                continue;
+            var match = Weight.Match(value);
+            int weight = 1;
+            if (match.Success && (!int.TryParse(match.Groups[1].Value, out weight) || weight < 0))
+                return [];
+            if (weight == 0)
+                continue;
+            var text = match.Success ? value.Remove(match.Index, match.Length) : value;
+            if (text.Length == 0)
+                continue;
+            total += weight;
+            cards.Add(new Card(text, isTemplate, total));
+        }
+        return cards.ToArray();
+    }
+
+    private static ReplyData Draw(Card[] cards) {
+        long value = Random.Shared.NextInt64(cards[^1].UpperBound);
+        var card = cards.First(candidate => value < candidate.UpperBound);
+        return card.IsTemplate ? ReplyData.Template(card.Text) : ReplyData.From(card.Text);
+    }
+
+    [ExactMatch("deck", "牌堆")]
+    [KeyWordMatch("decklist", "显示牌堆", Mode = MatchMode.Contains, WholeWord = true)]
+    [ReplyText("目前共有 {count} 副牌堆。\n{decks}", "decks", "count")]
+    public Reply DeckList() {
+        var index = _index;
+        if (index.Count == 0)
+            return new Reply("暂无可用牌堆。");
+        return new Reply(ReplyData.From(("decks", index.Names), ("count", index.Count.ToString(CultureInfo.InvariantCulture))));
+    }
+
+    [CommandMatch("draw", AllowBare = true)]
+    [ReplyText("抽牌结果：{result}", "result", "deck")]
+    public Reply DrawCard(Message message, Context context) {
+        int start = context.Match?.ArgumentStart ?? throw new InvalidOperationException("缺少抽牌命令命中位置");
+        string name = message.Text[start..].Trim();
+        if (name.StartsWith('%'))
+            name = name[1..];
+        if (!_index.Cards.TryGetValue(name, out var cards))
+            return new Reply("没有这个名字的牌堆哦");
+        return new Reply(Draw(cards).With("deck", name));
+    }
+
+    [Inline("draw:")]
+    public ReplyData? DrawInline(string expression) {
+        var name = expression["draw:".Length..].TrimStart(' ');
+        var decks = _index.Cards;
+        if (decks.TryGetValue(name, out var cards) || (!name.StartsWith('_') && decks.TryGetValue("_" + name, out cards)))
+            return Draw(cards);
+        return null;
     }
 }
