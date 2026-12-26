@@ -13,32 +13,33 @@ namespace RumDice.Core {
         public string ConnectionId { get; init; } = Platform.QQ.ToConnectionKey();
         public bool IsEnabled => env.Setting.ServerConfig.QQbot;
 
-        public ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
+        public ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             var session = _session ?? throw new InvalidOperationException("QQ 客户端尚未启动");
-            var (address, message) = BuildMessage(send);
-            if (send.Target!.EndpointType == "group")
+            var (address, message) = BuildMessage(reply);
+            if (reply.Target!.EndpointType == "group")
                 session.SendGroupMessage(address, message);
             else
                 session.SendPrivateMessage(address, message);
             return ValueTask.CompletedTask;
         }
 
-        internal static (long Address, CqMessage Message) BuildMessage(Reply send) {
-            var target = send.Target;
+        internal static (long Address, CqMessage Message) BuildMessage(Reply reply) {
+            var target = reply.Target;
             if (target is null || target.Platform != Platform.QQ || target.EndpointType is not ("group" or "private") ||
                 !long.TryParse(target.Address, NumberStyles.None, CultureInfo.InvariantCulture, out long address) ||
                 address <= 0 || address.ToString(CultureInfo.InvariantCulture) != target.Address)
-                throw new ArgumentException("无效的 QQ 发送目标", nameof(send));
+                throw new ArgumentException("无效的 QQ 发送目标", nameof(reply));
 
             var message = new CqMessage();
-            if (send.ReplyToId is { } reply) {
-                if (!long.TryParse(reply, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) ||
-                    id == 0 || id.ToString(CultureInfo.InvariantCulture) != reply)
-                    throw new ArgumentException("无效的 QQ 消息标识", nameof(send));
+            if (reply.ReplyToId is { } replyToId) {
+                if (!long.TryParse(replyToId, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) ||
+                    id == 0 || id.ToString(CultureInfo.InvariantCulture) != replyToId)
+                    throw new ArgumentException("无效的 QQ 消息标识", nameof(reply));
                 message.Add(new CqReplyMsg(id));
             }
-            message.Add(new CqTextMsg(send.Text));
+            ArgumentNullException.ThrowIfNull(reply.Text);
+            message.Add(new CqTextMsg(reply.Text));
             return (address, message);
         }
 

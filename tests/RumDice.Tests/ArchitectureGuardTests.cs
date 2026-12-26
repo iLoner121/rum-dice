@@ -329,7 +329,7 @@ public sealed class ArchitectureGuardTests {
     }
 
     [Fact]
-    public void ProductionAssemblyHasNoStaticSingletonInstancePropertiesOrFieldsAndNoDirectNewMsgTool() {
+    public void ProductionAssemblyHasNoStaticSingletonInstancePropertiesOrFields() {
         var assembly = typeof(RuntimeEnv).Assembly;
         var staticInstances = new List<string>();
         foreach (var type in assembly.GetTypes()) {
@@ -346,16 +346,11 @@ public sealed class ArchitectureGuardTests {
         }
         Assert.Empty(staticInstances);
 
-        string codeRoot = FindCodeRoot();
-        var directNewMsgTool = new[] { "Framework", "Core", "Module" }
-            .SelectMany(layer => EnumerateProductionSourceFiles(codeRoot, layer))
-            .Where(f => Regex.IsMatch(f.Content, @"\bnew\s+MsgTool\s*\("))
-            .Select(f => f.RelativePath)
-            .ToList();
-        Assert.Empty(directNewMsgTool);
-
-        // MsgTool must not be tagged with [RumModule] as a user business module.
-        Assert.Null(typeof(MsgTool).GetCustomAttribute<RumModuleAttribute>());
+        Assert.DoesNotContain(assembly.GetTypes(), t =>
+            t.Name is "ReturnWordStore" or "ReturnWordTable" or "MsgTool" or "IMsgTool"
+                or "CharacterManager" or "CharacterReplyProvider" or "CharacterList" or "CharacterReplies" or "Character");
+        Assert.DoesNotContain(typeof(FileConfig).GetProperties(), p =>
+            p.Name is "ReturnWordTable" or "ReturnWordBackup" or "DefaultRes");
     }
 
     [Fact]
@@ -377,8 +372,8 @@ public sealed class ArchitectureGuardTests {
 
         Assert.NotNull(host.Services.GetRequiredService<IRumLogger>());
         Assert.NotNull(host.Services.GetRequiredService<DataCenter>());
-        Assert.NotNull(host.Services.GetRequiredService<ReturnWordStore>());
-        Assert.NotNull(host.Services.GetRequiredService<IMsgTool>());
+        Assert.NotNull(host.Services.GetRequiredService<ReplyTextStore>());
+        Assert.NotNull(host.Services.GetRequiredService<ReplyRenderer>());
         Assert.NotNull(host.Services.GetRequiredService<MatchCenter>());
         Assert.NotNull(host.Services.GetRequiredService<PostReceiver>());
         var sender = host.Services.GetRequiredService<MessageSender>();
@@ -396,9 +391,9 @@ public sealed class ArchitectureGuardTests {
 
         var manager = host.Services.GetRequiredService<ModuleManager>();
         Assert.Equal(["builtin"], manager.LoadedSourceTable);
-        Assert.Equal(3, host.Services.GetRequiredService<ScanStats>().ModuleCount);
+        Assert.Equal(2, host.Services.GetRequiredService<ScanStats>().ModuleCount);
         Assert.NotNull(host.Services.GetRequiredService<DeckManager>());
-        Assert.NotNull(host.Services.GetRequiredService<CharacterManager>());
+        Assert.Empty(host.Services.GetServices<IReplyOverrideProvider>());
         Assert.NotNull(host.Services.GetRequiredService<Example>());
         Assert.True(host.Services.GetRequiredService<MatchCenter>().TryMatchMessage("。Echo hi", out var result));
         Assert.Equal(nameof(Example.TestEcho), result.Rule.Method.Name);
@@ -407,7 +402,7 @@ public sealed class ArchitectureGuardTests {
 
     [Fact]
     public void FrameworkMessagesAndActionsDoNotExposeSdkTypes() {
-        foreach (var type in new[] { typeof(Message), typeof(BotAction), typeof(Reply), typeof(Target), typeof(Connection), typeof(IMsgTool) }) {
+        foreach (var type in new[] { typeof(Message), typeof(BotAction), typeof(Reply), typeof(Target), typeof(Connection), typeof(ReplyData), typeof(IReplyOverrideProvider) }) {
             var exposed = type.GetMethods()
                 .SelectMany(method => method.GetParameters()
                     .Select(p => p.ParameterType)

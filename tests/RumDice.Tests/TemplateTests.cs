@@ -4,57 +4,34 @@ using Xunit;
 namespace RumDice.Tests;
 
 public sealed class TemplateTests {
-    private sealed class TemplateFixture : IDisposable {
-        private readonly TemporaryDirectory _temp = new();
-
-        public IMsgTool MsgTool { get; }
-
-        public TemplateFixture() {
-            try {
-                var settings = new AppSetting();
-                var env = RuntimeEnv.Create(_temp.Root, settings);
-                var logger = InterfaceStub.Create<IRumLogger>((_, _) => null);
-                var dataCenter = new DataCenter(logger, env);
-
-                var words = new ReturnWordTable();
-                words.table.Add("test.echo", new() { ["default"] = "你好 {0}!", ["named"] = "你好 {name}!" });
-                Assert.True(dataCenter.TryCreateFile(settings.FileConfig.ReturnWordTable, words, out var status));
-                Assert.Equal(CreateFileStatus.Created, status);
-
-                var returnWordStore = new ReturnWordStore(dataCenter, env, logger);
-                MsgTool = new MsgTool(returnWordStore, logger);
-            } catch {
-                Dispose();
-                throw;
-            }
-        }
-
-        public void Dispose() => _temp.Dispose();
+    [Fact]
+    public void PositionalAliasesBindOnlyToExplicitlyRequiredFields() {
+        var definition = new ReplyDefinition("test", new ReplyTextAttribute("{1} {0}", "first", "second"), new());
+        Assert.Equal<string>(["first", "second"], definition.RequiredTable);
+        Assert.Throws<InvalidOperationException>(() =>
+            new ReplyDefinition("test", new ReplyTextAttribute("{1}", "only"), new()));
     }
 
     [Fact]
-    public void PositionalTemplateReplacesArgument() {
-        using var fixture = new TemplateFixture();
-        Assert.Equal("你好 世界!", fixture.MsgTool.GenerateMsg("test.echo", new List<string> { "世界" }));
+    public void NamedFieldsAreImmutableAndIgnoreCase() {
+        var original = ReplyData.From(("player", "朗姆"));
+        var extended = original.With("result", "成功");
+        Assert.Equal("朗姆", extended.ValueTable["PLAYER"].Text);
+        Assert.False(original.ValueTable.ContainsKey("result"));
+        Assert.Throws<ArgumentException>(() => extended.With("Result", "重复"));
     }
 
     [Fact]
-    public void NamedTemplateSelectsRequestedVariant() {
-        using var fixture = new TemplateFixture();
-        Assert.Equal("你好 朗姆!", fixture.MsgTool.GenerateMsg("test.echo", new Dictionary<string, string> { ["name"] = "朗姆" }, "named"));
+    public void LiteralAndTemplateValuesRemainDistinct() {
+        var data = ReplyData.From("{unknown}").WithTemplate("next", "{unknown}");
+        Assert.False(data.ValueTable["result"].IsTemplate);
+        Assert.True(data.ValueTable["next"].IsTemplate);
     }
 
     [Fact]
-    public void LiteralArgumentIsPreserved() {
-        using var fixture = new TemplateFixture();
-        Assert.Equal("你好 {unknown}!", fixture.MsgTool.GenerateMsg("test.echo", new List<string> { "{unknown}" }));
-    }
-
-    [Fact]
-    public void CommandPrefixUsesTheOriginalTextAndPreservesArgumentCase() {
-        using var fixture = new TemplateFixture();
-        Assert.Equal("牌堆A", fixture.MsgTool.GetMsgWithoutPrefix(".DRAW  牌堆A", "draw"));
-        Assert.Equal("", fixture.MsgTool.GetMsgWithoutPrefix("not a command", "draw"));
-        Assert.Equal("", fixture.MsgTool.GetMsgWithoutPrefix(".draw", "draw"));
+    public void EscapedBracesAndLegacySplitTextStayLiteral() {
+        using var fixture = new RoutingFixture();
+        Assert.Equal("{roll}(split)", fixture.Processor.Expand("{{roll}}(split)"));
+        Assert.Empty(fixture.Diagnostics);
     }
 }

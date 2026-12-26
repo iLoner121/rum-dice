@@ -82,14 +82,16 @@ public class Startup {
                 services.AddSingleton(config.Env);
                 services.AddSingleton<IRumLogger, RumLogger>();
                 services.AddSingleton<DataCenter>();
-                services.AddSingleton<ReturnWordStore>();
-                services.AddSingleton<IMsgTool, MsgTool>();
+                services.AddSingleton(new ReplyNaming("RumDice.Module"));
+                services.AddSingleton(new RenderLimits());
+                services.AddSingleton<ReplyTextStore>();
+                services.AddSingleton<ReplyRenderer>();
                 services.AddSingleton<MatchCenter>();
                 services.AddSingleton<ActionExecutor>();
                 services.AddSingleton<ModuleExecutor>();
                 services.AddSingleton<EventManager>();
                 services.AddSingleton<ModuleManager>();
-                services.AddRumModules([typeof(Startup).Assembly]);
+                services.AddRumModules([typeof(Startup).Assembly], [typeof(IReplyOverrideProvider)]);
                 services.AddSingleton<IPlatformClient, QQClientConnector>();
                 services.AddSingleton<IPlatformClient, KookClientConnector>();
                 services.AddSingleton<MessageProcessor>();
@@ -99,6 +101,7 @@ public class Startup {
                 services.AddSingleton<IRumTimer, RumTimer>();
                 services.AddHostedService<Initializer>();
                 configure?.Invoke(services);
+                services.ValidateReplyProviders();
             })
             .Build();
         try {

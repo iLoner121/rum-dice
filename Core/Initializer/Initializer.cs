@@ -6,7 +6,7 @@ namespace RumDice.Core;
 public class Initializer(
     RuntimeEnv env,
     IEnumerable<ScanStats> scanStatsTable,
-    ReturnWordStore returnWordStore,
+    ReplyTextStore replyTextStore,
     IEnumerable<IPlatformClient> platformClients,
     DataCenter dataCenter,
     PostReceiver postReceiver,
@@ -22,10 +22,10 @@ public class Initializer(
         foreach (var scanStats in scanStatsTable)
             logger.Info("Initializer", $"模块扫描完成：{scanStats}");
         await dataCenter.ScanAll();
+        replyTextStore.Load();
         var scanIssues = dataCenter.GetFileIssues();
         if (scanIssues.Count > 0)
             logger.Warn("Initializer", $"启动扫描发现 {scanIssues.Count} 个异常 JSON 文件，已跳过并在日志中记录详情");
-        await returnWordStore.LoadAsync(Array.Empty<string>());
 
         postReceiver.Start();
         ThreadPool.SetMinThreads(5, 5);

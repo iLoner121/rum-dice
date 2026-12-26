@@ -1,4 +1,5 @@
 using System.Reflection;
+using RumDice.Framework;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -22,8 +23,17 @@ public static class ModuleServiceCollectionExtensions {
             }
         }
 
+        services.ValidateReplyProviders();
         services.AddSingleton(scan.Bundle);
         services.AddSingleton(scan.Stats);
         return services;
+    }
+
+    internal static void ValidateReplyProviders(this IServiceCollection services) {
+        foreach (var service in services) {
+            if (typeof(IReplyOverrideProvider).IsAssignableFrom(service.ServiceType) &&
+                service.Lifetime != ServiceLifetime.Singleton)
+                throw new InvalidOperationException("回复词覆盖提供者必须为单例");
+        }
     }
 }

@@ -21,9 +21,9 @@ public sealed class RoutingTests {
         await f.Dispatch(TestMessages.Direct(input));
         Assert.Empty(f.Sender.Sent);
         await f.Dispatch(post);
-        var send = Assert.Single(f.Sender.Sent);
-        Assert.Equal("pong", send.Text);
-        Assert.Same(post.Target, send.Target);
+        var reply = Assert.Single(f.Sender.Sent);
+        Assert.Equal("pong", reply.Text);
+        Assert.Same(post.Target, reply.Target);
         Assert.Equal(input, post.Text);
         Assert.Equal(1, f.Log.Disposed);
     }
@@ -94,7 +94,7 @@ public sealed class RoutingTests {
         Assert.Equal(3, f.Log.Disposed);
         Assert.True(f.Match.TryMatchInline("DRAW:Special:x", out var rule));
         Assert.Equal("draw:special:", rule.Prefix);
-        Assert.Equal("value(draw:a+b)(split)", f.Processor.Expand("{draw:a+b}{split}"));
+        Assert.Equal("value(draw:a+b)", f.Processor.Expand("{draw:a+b}{split}"));
         Assert.Equal(4, f.Log.Disposed);
         Assert.Empty(f.Diagnostics);
     }
@@ -110,10 +110,10 @@ public sealed class RoutingTests {
     [InlineData(".prefixtA", nameof(Example.TestKeyWord1), ChatScope.Private)]
     [InlineData(".PrefixTest", nameof(Example.TestKeyWord2), ChatScope.Group)]
     [InlineData("replytest", nameof(Example.TestKeyWord3), ChatScope.Private)]
-    [InlineData("德洛莉丝!", nameof(Example.TestDolores), ChatScope.Group)]
-    [InlineData("德洛莉丝！", null, ChatScope.Private)]
-    [InlineData(".CharacterList", nameof(CharacterManager.ShowCharacterList), ChatScope.Group)]
-    [InlineData("A.CharacterChange", nameof(CharacterManager.CharacterChange), ChatScope.Group)]
+    [InlineData("问候测试!", nameof(Example.Greet), ChatScope.Group)]
+    [InlineData("问候测试！", null, ChatScope.Private)]
+    [InlineData(".CharacterList", null, ChatScope.Group)]
+    [InlineData("A.CharacterChange", null, ChatScope.Group)]
     [InlineData("A.CharacterChange", null, ChatScope.Private)]
     public void BuiltinDeclarationsFollowDesign(string message, string? method, ChatScope scope) {
         using var f = new RoutingFixture();

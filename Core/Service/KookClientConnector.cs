@@ -113,11 +113,11 @@ namespace RumDice.Core {
             }
         }
 
-        internal static Quote? BuildQuote(Reply send) {
-            if (send.ReplyToId is not { } reply)
+        internal static Quote? BuildQuote(Reply reply) {
+            if (reply.ReplyToId is not { } replyToId)
                 return null;
-            if (reply.Length != 36 || !Guid.TryParseExact(reply, "D", out var id) || id == Guid.Empty)
-                throw new ArgumentException("无效的 KOOK 引用消息标识", nameof(send));
+            if (replyToId.Length != 36 || !Guid.TryParseExact(replyToId, "D", out var id) || id == Guid.Empty)
+                throw new ArgumentException("无效的 KOOK 引用消息标识", nameof(reply));
             return new Quote(id);
         }
 
@@ -125,14 +125,15 @@ namespace RumDice.Core {
             ulong.TryParse(address, NumberStyles.None, CultureInfo.InvariantCulture, out id) &&
             id.ToString(CultureInfo.InvariantCulture) == address;
 
-        public async ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default) {
+        public async ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             var client = _client ?? throw new InvalidOperationException("KOOK 客户端尚未启动");
-            string text = $"`{send.Text}`";
-            var quote = BuildQuote(send);
-            var target = send.Target;
+            ArgumentNullException.ThrowIfNull(reply.Text);
+            string text = $"`{reply.Text}`";
+            var quote = BuildQuote(reply);
+            var target = reply.Target;
             if (target?.Platform != Platform.Kook)
-                throw new ArgumentException("需要 KOOK 发送目标", nameof(send));
+                throw new ArgumentException("需要 KOOK 发送目标", nameof(reply));
 
             switch (target.EndpointType) {
                 case "channel" when TryParseAddress(target.Address, out var channelId) && channelId != 0:
@@ -149,7 +150,7 @@ namespace RumDice.Core {
                         await user.SendTextAsync(text, quote: quote);
                     break;
                 default:
-                    throw new ArgumentException("无效的 KOOK 发送目标", nameof(send));
+                    throw new ArgumentException("无效的 KOOK 发送目标", nameof(reply));
             }
         }
     }

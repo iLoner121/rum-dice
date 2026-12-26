@@ -56,8 +56,9 @@ public sealed class PostReceiver(RuntimeEnv env, EventManager eventManager, Matc
     internal async ValueTask DispatchAsync(Post post, CancellationToken token = default) {
         try {
             if (post is Message message) {
-                await eventManager.HandleEvent(EventType.MessageReceived, message, token);
-                await matchCenter.HandleMessageAsync(message, executor, token);
+                var history = executor.CreateHistory(DispatchType.Message);
+                await eventManager.HandleEvent(EventType.MessageReceived, message, history, token);
+                await matchCenter.HandleMessageAsync(message, executor, token, history);
             } else {
                 logger.Warn("PostReceiver", $"不支持的上报类型 {post.GetType().Name}");
             }

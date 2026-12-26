@@ -6,5 +6,5 @@ public interface IPlatformClient {
     bool IsEnabled { get; }
 
     ValueTask StartAsync(Action<Post> onReceived, CancellationToken cancellationToken = default);
-    ValueTask SendAsync(Reply send, CancellationToken cancellationToken = default);
+    ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default);
 }

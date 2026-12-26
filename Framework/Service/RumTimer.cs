@@ -4,7 +4,9 @@ namespace RumDice.Framework;
 
 public sealed class RumTimer(
     ModuleExecutor executor,
-    IRumLogger logger) : IRumTimer, IDisposable {
+    IRumLogger logger,
+    ReplyNaming naming,
+    RenderLimits limits) : IRumTimer, IDisposable {
     private readonly object _syncLock = new();
     private IReadOnlyList<TimerItem> _scheduleTable = Array.Empty<TimerItem>();
     private readonly List<TimerItem> _actionTable = [];
@@ -28,6 +30,16 @@ public sealed class RumTimer(
             }
             prepared.Add(CreateItem(rule, null, rule.IsClock, rule.ClockTime, rule.IntervalSeconds, rule.RepeatCount));
         }
+        var paths = new Dictionary<string, ModuleMethod<CompiledHandler>>(StringComparer.Ordinal);
+        foreach (var item in prepared) {
+            var handler = item.Handler!;
+            if (handler.Definition is not { } definition)
+                continue;
+            if (paths.TryGetValue(definition.Id, out var other) &&
+                (other.DeclaringType != handler.DeclaringType || other.Method != handler.Method))
+                throw new InvalidOperationException($"定时回复标识冲突 {definition.Id}：{other.Method} / {handler.Method}");
+            paths[definition.Id] = handler;
+        }
         return prepared.AsReadOnly();
     }
 
@@ -38,7 +50,7 @@ public sealed class RumTimer(
     }
 
     // 校验次数和时间设置，提前解析固定时刻。
-    private static TimerItem CreateItem(TimerRule? rule, Action? action, bool isClock,
+    private TimerItem CreateItem(TimerRule? rule, Action? action, bool isClock,
         string? clock, long interval, int count) {
         if (count != -1 && count <= 0)
             throw new ArgumentOutOfRangeException(nameof(count), "定时次数必须为正整数或 -1");
@@ -51,7 +63,7 @@ public sealed class RumTimer(
         } else if (interval <= 0) {
             throw new ArgumentOutOfRangeException(nameof(interval), "定时间隔必须大于零");
         }
-        return new TimerItem(rule, action, parsedClock, interval, count);
+        return new TimerItem(rule, action, parsedClock, interval, count, naming, limits);
     }
 
     /// <summary>按秒设置回调间隔，次数为 -1 时不限次数。</summary>
@@ -116,7 +128,7 @@ public sealed class RumTimer(
         foreach (var item in due) {
             cancellationToken.ThrowIfCancellationRequested();
             try {
-                await InvokeItemAsync(item, cancellationToken);
+                await InvokeItemAsync(item, now, cancellationToken);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception ex) {
@@ -143,13 +155,17 @@ public sealed class RumTimer(
     }
 
     // 直接执行手动回调，模块方法则在独立作用域内调用。
-    private async ValueTask InvokeItemAsync(TimerItem item, CancellationToken token) {
+    private async ValueTask InvokeItemAsync(TimerItem item, DateTimeOffset now, CancellationToken token) {
         if (item.Handler is not { } handler) {
             item.Action!();
             return;
         }
 
-        await executor.InvokeAsync(handler, null, token);
+        var rule = item.Rule!;
+        var timer = new TimerInfo(rule.IsClock, rule.ClockTime, rule.IntervalSeconds, now.ToUniversalTime());
+        var history = executor.CreateHistory(DispatchType.Timer);
+        await executor.InvokeAsync(handler, null, history, CallType.Timer,
+            new() { [nameof(Context.Timer)] = timer }, token);
     }
 
     /// <summary>停止定时检查并向执行中的任务发出取消请求。</summary>

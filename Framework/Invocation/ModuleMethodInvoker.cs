@@ -36,39 +36,42 @@ internal static class ModuleMethodInvoker {
 
         // 委托的参数固定，业务方法只接收自己声明的部分。
         var service = Expression.Parameter(typeof(object), "service");
-        var argument = Expression.Parameter(argumentType == typeof(string) ? typeof(string) : typeof(Post), "argument");
+        bool inline = argumentType == typeof(string);
+        var post = Expression.Parameter(typeof(Post), "post");
+        var context = Expression.Parameter(typeof(Context), "context");
+        var text = Expression.Parameter(typeof(string), "expression");
         var token = Expression.Parameter(typeof(CancellationToken), "token");
         var parameters = method.GetParameters();
-        if (parameters.Length > 2)
-            throw Error("最多允许一个业务参数，末尾可追加 CancellationToken");
-
-        // 消息参数可声明为对应类型或其基类，最宽为 Post。
         var arguments = new Expression[parameters.Length];
+        HashSet<Type> seen = [];
         for (int i = 0; i < parameters.Length; i++) {
-            var parameterType = parameters[i].ParameterType;
-            if (parameterType.IsByRef)
-                throw Error("不支持 ref、out 或 in 参数");
-            if (parameterType == typeof(CancellationToken)) {
+            var declared = parameters[i].ParameterType;
+            var category = typeof(Post).IsAssignableFrom(declared) ? typeof(Post) : declared;
+            string entry = inline ? "Inline" : argumentType?.Name ?? "Start/Timer";
+            string location = $"{entry} 参数 {i + 1}";
+            if (declared.IsByRef)
+                throw Error($"{location} 不支持 ref、out 或 in 参数");
+            if (!seen.Add(category))
+                throw Error($"{location} 最多允许一个 {category.Name}");
+            if (category == typeof(CancellationToken)) {
                 if (i != parameters.Length - 1)
                     throw Error("CancellationToken 只能出现一次且必须位于末尾");
                 arguments[i] = token;
-            } else if (i != 0) {
-                throw Error("第二个参数只能是 CancellationToken");
-            } else if (argumentType is null) {
-                throw Error("启动和定时方法不接收业务参数");
-            } else if (!argument.Type.IsAssignableFrom(parameterType) || !parameterType.IsAssignableFrom(argumentType)) {
-                throw Error($"框架传入 {argumentType.Name}，不支持声明 {parameterType.Name} 参数");
-            } else if (argumentType == typeof(string)) {
-                arguments[i] = argument;
+            } else if (category == typeof(Context)) {
+                arguments[i] = context;
+            } else if (inline && category == typeof(string)) {
+                arguments[i] = text;
+            } else if (category == typeof(Post) && (inline || argumentType != null && declared.IsAssignableFrom(argumentType))) {
+                arguments[i] = Expression.Call(typeof(ModuleMethodInvoker), nameof(RequirePost), [declared], post);
             } else {
-                arguments[i] = Expression.Call(typeof(ModuleMethodInvoker), nameof(RequirePost), [parameterType], argument);
+                throw Error($"{location} 不支持 {declared.Name}，请检查来源、Context 和末尾取消令牌");
             }
         }
 
         // 按声明的返回类型选好转换方式，运行时直接执行。
         var call = Expression.Call(Expression.Convert(service, type), method, arguments);
         var body = adapt(call) ?? throw Error($"不支持返回类型 {method.ReturnType}");
-        return Expression.Lambda<TDelegate>(body, service, argument, token).Compile();
+        return Expression.Lambda<TDelegate>(body, inline ? [service, post, text, context, token] : [service, post, context, token]).Compile();
     }
 
     // 调用时检查实际对象是否符合方法声明。
@@ -85,7 +88,7 @@ internal static class ModuleMethodInvoker {
     }
 
     // 取出 Task 和 ValueTask 的结果类型，同步类型原样返回。
-    private static Type ResultType(Type type) {
+    internal static Type ResultType(Type type) {
         if (type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Task<>) ||
             type.GetGenericTypeDefinition() == typeof(ValueTask<>)))
             return type.GetGenericArguments()[0];
@@ -101,11 +104,14 @@ internal static class ModuleMethodInvoker {
         return call;
     }
 
-    // 内置服务只接受最终结果为字符串的方法。
-    private static Expression? AdaptInline(Expression call) =>
-        ResultType(call.Type) == typeof(string)
-            ? Expression.Call(typeof(ModuleMethodInvoker), nameof(Expand), null, AsValueTask(call, typeof(string)))
+    private static Expression? AdaptInline(Expression call) {
+        var result = ResultType(call.Type);
+        if (result == typeof(ReplyData))
+            return AsValueTask(call, result);
+        return result == typeof(string)
+            ? Expression.Call(typeof(ModuleMethodInvoker), nameof(Expand), null, AsValueTask(call, result))
             : null;
+    }
 
     // 只识别动作基类和列表，具体子类由 ActionExecutor 分发。
     private static Expression? AdaptActions(Expression call, bool allowText) {
@@ -113,6 +119,8 @@ internal static class ModuleMethodInvoker {
             return Expression.Call(typeof(ModuleMethodInvoker), nameof(NoActions), null, completion);
 
         var result = ResultType(call.Type);
+        if (allowText && result == typeof(ReplyData))
+            return Expression.Call(typeof(ModuleMethodInvoker), nameof(Data), null, AsValueTask(call, result));
         if (allowText && result == typeof(string))
             return Expression.Call(typeof(ModuleMethodInvoker), nameof(Text), null, AsValueTask(call, result));
         if (typeof(BotAction).IsAssignableFrom(result))
@@ -129,8 +137,11 @@ internal static class ModuleMethodInvoker {
     private static ValueTask<T> FromResultTask<T>(Task<T> task) =>
         new(task ?? throw new InvalidOperationException("异步处理方法返回了 null Task"));
 
-    // 内置服务返回 null 时，模板替换为空串。
-    private static async ValueTask<string> Expand(ValueTask<string> pending) => await pending ?? string.Empty;
+    private static async ValueTask<ReplyData?> Expand(ValueTask<string> pending) =>
+        await pending is { } text ? ReplyData.From(text) : null;
+
+    private static async ValueTask<IReadOnlyList<BotAction>> Data(ValueTask<ReplyData> pending) =>
+        await pending is { } data ? [new Reply(data)] : [];
 
     private static async ValueTask<IReadOnlyList<BotAction>> NoActions(ValueTask pending) {
         await pending;

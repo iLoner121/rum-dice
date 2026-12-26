@@ -1,9 +1,7 @@
 ﻿{
   "FileConfig": {
     "RepositoryRoot": "File",
-    "ReturnWordTable": "System/Text/ReturnWordTable.json",
-    "ReturnWordBackup": "System/Text/ReturnWordBackup.json",
-    "DefaultRes": "System/Text/DefaultRes.json"
+    "ReplyTable": "System/Text/ReplyTable.json"
   },
   "LoggerConfig": {
     "Level": 1,

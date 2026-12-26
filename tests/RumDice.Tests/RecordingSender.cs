@@ -10,11 +10,11 @@ public sealed class RecordingSender {
             throw new InvalidOperationException($"Unexpected send overload: {method}");
         if (Failure is not null) return new ValueTask(Task.FromException(Failure));
         switch (args![0]) {
-            case IReadOnlyList<Reply> sends:
-                Sent.AddRange(sends);
+            case IReadOnlyList<Reply> replyList:
+                Sent.AddRange(replyList);
                 break;
-            case Reply send:
-                Sent.Add(send);
+            case Reply reply:
+                Sent.Add(reply);
                 break;
             case string text:
                 Sent.Add(new Reply { Text = text, Target = ((Message)args[1]!).Target });

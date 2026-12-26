@@ -7,6 +7,9 @@ using Xunit;
 namespace RumDice.Tests;
 
 public sealed class ModuleInvocationTests {
+    private static Context Call() =>
+        new CallHistory(DispatchType.Message, 1).Enter(CallType.MessageMatch, "test");
+
     private sealed class Replies<T>(T value) {
         public TaskCompletionSource<T> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public T Sync() => value;
@@ -15,46 +18,37 @@ public sealed class ModuleInvocationTests {
     }
 
     [Fact]
-    public async Task MessageAndEventMethodsNormalizeSyncCompletedAndSuspendedActions() {
-        using var f = new RoutingFixture();
+    public async Task HandlersNormalizeSyncCompletedAndSuspendedActions() {
         await Check("text", [new Reply { Text = "text" }]);
         await Check<string?>(null, []);
         await Check<Reply?>(null, []);
         await Check<List<Reply>?>(null, []);
-        var send = TestMessages.ToGroup("test");
+        var reply = TestMessages.ToGroup("test");
         var kook = new Reply { Text = "kook" };
-        await Check(send, [send]);
+        await Check(reply, [reply]);
         await Check<BotAction>(kook, [kook]);
-        var list = new List<Reply> { send, kook };
+        var list = new List<Reply> { reply, kook };
         await Check(list, list);
         await Check(list.ToArray(), list);
         await Check<IReadOnlyList<Reply>>(list, list);
         await Check(list.ToImmutableArray(), list);
-        await Check<BotAction[]>([send, kook], list);
+        await Check<BotAction[]>([reply, kook], list);
         await Check<IReadOnlyList<BotAction>>(list, list);
 
         async Task Check<T>(T value, IReadOnlyList<BotAction> expected) {
             var type = typeof(Replies<T>);
             foreach (var name in new[] { "Sync", "ViaTask", "ViaValueTask" }) {
                 var method = type.GetMethod(name)!;
-                var rule = f.Rule("test") with { DeclaringType = type, Method = method };
-                var binding = new EventBinding(EventType.MessageReceived, "test", type, method, DIModuleActivator.Default);
-                var bundle = f.Source("test", rule) with { EventTable = [binding] };
-                var prepared = ModuleSource.Prepare(bundle, DIModuleActivator.Default).Bundle;
-                CompiledHandler[] handlers = [
-                    prepared.MessageRuleTable.Single().Handler.Invoker,
-                    prepared.EventTable.Single().Handler.Invoker
-                ];
-                foreach (var invoke in handlers) {
-                    var service = new Replies<T>(value);
-                    var pending = invoke(service, TestMessages.Group(), default);
-                    Assert.Equal(name == "Sync", pending.IsCompleted);
-                    service.Release.SetResult(value);
-                    Assert.Equal(expected, await pending);
-                    var completed = invoke(service, TestMessages.Group(), default);
-                    Assert.True(completed.IsCompletedSuccessfully);
-                    Assert.Equal(expected, await completed);
-                }
+                // 泛型测试夹具无持久标识，直接覆盖同步与异步委托的适配。
+                var invoke = ModuleMethodInvoker.CompileHandler("test", type, method, typeof(Message));
+                var service = new Replies<T>(value);
+                var pending = invoke(service, TestMessages.Group(), Call(), default);
+                Assert.Equal(name == "Sync", pending.IsCompleted);
+                service.Release.SetResult(value);
+                Assert.Equal(expected, await pending);
+                var completed = invoke(service, TestMessages.Group(), Call(), default);
+                Assert.True(completed.IsCompletedSuccessfully);
+                Assert.Equal(expected, await completed);
             }
         }
     }
@@ -95,7 +89,7 @@ public sealed class ModuleInvocationTests {
 
     [Theory]
     [InlineData("Object", "Object")]
-    [InlineData("TwoPosts", "第二个")]
+    [InlineData("TwoPosts", "最多")]
     [InlineData("TooMany", "最多")]
     [InlineData("WrongOrder", "CancellationToken")]
     [InlineData("Duplicate", "CancellationToken")]
@@ -197,10 +191,11 @@ public sealed class ModuleInvocationTests {
         var bound = ModuleSource.Prepare(source, DIModuleActivator.Default).Bundle;
         var service = new Signatures();
         var token = new CancellationToken(true);
-        var result = await bound.MessageRuleTable.Single().Handler.Invoker(service, TestMessages.Group(), token);
-        var send = Assert.IsType<Reply>(Assert.Single(result));
-        Assert.Equal("True", send.Text);
-        Assert.Equal(send.Text, await bound.InlineTable.Single().Handler.Invoker(service, "value", token));
+        var result = await bound.MessageRuleTable.Single().Handler.Invoker(service, TestMessages.Group(), Call(), token);
+        var reply = Assert.IsType<Reply>(Assert.Single(result));
+        Assert.Equal("True", reply.Text);
+        var data = await bound.InlineTable.Single().Handler.Invoker(service, null, "value", Call(), token);
+        Assert.Equal(reply.Text, data!.ValueTable["result"].Text);
     }
 
     [Fact]
@@ -209,16 +204,18 @@ public sealed class ModuleInvocationTests {
         using var cancellation = new CancellationTokenSource();
         foreach (var name in new[] { "Empty", "Nothing", "Done" }) {
             var invoke = ModuleMethodInvoker.CompileHandler("test", Module, Method(name), typeof(Message));
-            Assert.Empty(await invoke(module, TestMessages.Group(), default));
+            Assert.Empty(await invoke(module, TestMessages.Group(), Call(), default));
             var tick = ModuleMethodInvoker.CompileHandler("test", Module, Method(name), null);
-            Assert.Empty(await tick(module, null, default));
+            Assert.Empty(await tick(module, null, Call(), default));
         }
         Assert.Equal("value", await Expand("Inner"));
-        Assert.Equal("", await Expand("NullText"));
+        Assert.Null(await Expand("NullText"));
         Assert.Equal("True", await Expand("WithToken"));
 
-        ValueTask<string> Expand(string name) =>
-            ModuleMethodInvoker.CompileInline("test", Module, Method(name))(module, "value", cancellation.Token);
+        async ValueTask<string?> Expand(string name) {
+            var invoke = ModuleMethodInvoker.CompileInline("test", Module, Method(name));
+            return (await invoke(module, null, "value", Call(), cancellation.Token))?.ValueTable["result"].Text;
+        }
     }
 
     [Fact]

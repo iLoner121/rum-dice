@@ -89,8 +89,8 @@ public sealed class StoragePathBoundaryTests {
     [Theory]
     [InlineData("Deck/AllDeck.json", "Deck/AllDeck.json")]
     [InlineData("Deck/AllDeck", "Deck/AllDeck.json")]
-    [InlineData("Character/德洛莉丝.json", "Character/德洛莉丝.json")]
-    [InlineData("Character/故障机器人", "Character/故障机器人.json")]
+    [InlineData("Deck/塔罗.json", "Deck/塔罗.json")]
+    [InlineData("Deck/道具", "Deck/道具.json")]
     [InlineData("console.json", "console.json")]
     [InlineData("nullable", "nullable.json")]
     [InlineData(".hidden.json", ".hidden.json")]
@@ -314,9 +314,7 @@ public sealed class StoragePathBoundaryTests {
         Assert.NotNull(appSettingPath);
         var loaded = LaunchConfiguration.Load(appSettingPath!, run: false);
         Assert.Equal("File", loaded.Settings.FileConfig.RepositoryRoot);
-        Assert.Equal("System/Text/ReturnWordTable.json", loaded.Settings.FileConfig.ReturnWordTable);
-        Assert.Equal("System/Text/ReturnWordBackup.json", loaded.Settings.FileConfig.ReturnWordBackup);
-        Assert.Equal("System/Text/DefaultRes.json", loaded.Settings.FileConfig.DefaultRes);
+        Assert.Equal("System/Text/ReplyTable.json", loaded.Settings.FileConfig.ReplyTable);
     }
 
     private static bool TryCreateDirectoryLink(string linkPath, string targetPath) {
