@@ -1,4 +1,4 @@
 namespace RumDice.Framework;
 
-// 编译后的委托由调用方传入模块实例，业务方法按需接收参数。
+// 绑定后的调用完成返回值转换，业务方法不接收渲染器。
 internal delegate ValueTask<IReadOnlyList<BotAction>> CompiledHandler(object service, Post? post, Context context, CancellationToken token);

@@ -53,7 +53,7 @@ public sealed class ModuleManager(
 
             activator ??= previous?.Activator ?? DIModuleActivator.Default;
             var staging = new OrderedDictionary<string, ModuleSource>(_sourceTable, StringComparer.Ordinal) {
-                [id] = ModuleSource.Prepare(bundle, activator, naming, limits)
+                [id] = ModuleSource.Prepare(bundle, activator, renderer, naming, limits)
             };
             Publish(staging);
         }

@@ -6,7 +6,8 @@ public sealed class RumTimer(
     ModuleExecutor executor,
     IRumLogger logger,
     ReplyNaming naming,
-    RenderLimits limits) : IRumTimer, IDisposable {
+    RenderLimits limits,
+    ReplyRenderer renderer) : IRumTimer, IDisposable {
     private readonly object _syncLock = new();
     private IReadOnlyList<TimerItem> _scheduleTable = Array.Empty<TimerItem>();
     private readonly List<TimerItem> _actionTable = [];
@@ -63,7 +64,7 @@ public sealed class RumTimer(
         } else if (interval <= 0) {
             throw new ArgumentOutOfRangeException(nameof(interval), "定时间隔必须大于零");
         }
-        return new TimerItem(rule, action, parsedClock, interval, count, naming, limits);
+        return new TimerItem(rule, action, parsedClock, interval, count, naming, limits, renderer);
     }
 
     /// <summary>按秒设置回调间隔，次数为 -1 时不限次数。</summary>

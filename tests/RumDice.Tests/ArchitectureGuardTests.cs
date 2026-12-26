@@ -211,9 +211,25 @@ public sealed class ArchitectureGuardTests {
     }
 
     [Fact]
+    public void PlatformDependenciesStayInsideCore() {
+        var root = FindCodeRoot();
+        var sdk = new Regex(@"\b(?:EleCho|Kook|QQBot)\s*\.|using\s+(?:Kook|QQBot)\s*;");
+        foreach (string layer in new[] { "Framework", "Module" })
+            Assert.Empty(EnumerateProductionSourceFiles(root, layer).Where(f => sdk.IsMatch(f.Content))
+                .Select(f => f.RelativePath));
+        foreach (string path in new[] { "packages.lock.json", "packages.publish.lock.json", "tests/RumDice.Tests/packages.lock.json" }) {
+            string contents = File.ReadAllText(Path.Combine(root, path));
+            Assert.DoesNotContain("EleCho.GoCqHttpSdk", contents);
+            Assert.DoesNotContain("\"Kook.Net\"", contents);
+            Assert.Contains("Kook.Net.WebSocket", contents);
+            Assert.Contains("QQBot.Net.WebSocket", contents);
+        }
+    }
+
+    [Fact]
     public void MessageContextDoesNotDependOnPlatformSdksOrLegacyTimeConversion() {
         string root = FindCodeRoot();
-        var platformSdk = new Regex(@"\b(EleCho|Kook)\s*\.");
+        var platformSdk = new Regex(@"\b(EleCho|Kook|QQBot)\s*\.");
         var context = EnumerateProductionSourceFiles(root, "Framework/Datatype/Context").ToList();
         Assert.NotEmpty(context);
         Assert.Empty(context
@@ -347,14 +363,14 @@ public sealed class ArchitectureGuardTests {
         Assert.Empty(staticInstances);
 
         Assert.DoesNotContain(assembly.GetTypes(), t =>
-            t.Name is "ReturnWordStore" or "ReturnWordTable" or "MsgTool" or "IMsgTool"
+            t.Name is "ReturnWordStore" or "ReturnWordTable" or "MsgTool" or "IMsgTool" or "MessageProcessor"
                 or "CharacterManager" or "CharacterReplyProvider" or "CharacterList" or "CharacterReplies" or "Character");
         Assert.DoesNotContain(typeof(FileConfig).GetProperties(), p =>
             p.Name is "ReturnWordTable" or "ReturnWordBackup" or "DefaultRes");
     }
 
     [Fact]
-    public void HostDiContainerResolvesRuntimeEnvCoreServicesAndBuiltInModulesViaConstructorInjection() {
+    public async Task HostDiContainerResolvesRuntimeEnvCoreServicesAndBuiltInModulesViaConstructorInjection() {
         using var temp = new TemporaryDirectory();
         string configPath = Path.Combine(temp.Root, "AppSetting.json");
         File.WriteAllText(configPath, """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""");
@@ -373,7 +389,7 @@ public sealed class ArchitectureGuardTests {
         Assert.NotNull(host.Services.GetRequiredService<IRumLogger>());
         Assert.NotNull(host.Services.GetRequiredService<DataCenter>());
         Assert.NotNull(host.Services.GetRequiredService<ReplyTextStore>());
-        Assert.NotNull(host.Services.GetRequiredService<ReplyRenderer>());
+        var renderer = host.Services.GetRequiredService<ReplyRenderer>();
         Assert.NotNull(host.Services.GetRequiredService<MatchCenter>());
         Assert.NotNull(host.Services.GetRequiredService<PostReceiver>());
         var sender = host.Services.GetRequiredService<MessageSender>();
@@ -397,7 +413,7 @@ public sealed class ArchitectureGuardTests {
         Assert.NotNull(host.Services.GetRequiredService<Example>());
         Assert.True(host.Services.GetRequiredService<MatchCenter>().TryMatchMessage("。Echo hi", out var result));
         Assert.Equal(nameof(Example.TestEcho), result.Rule.Method.Name);
-        Assert.Equal("很高兴程序运行一切正常", host.Services.GetRequiredService<MessageProcessor>().Expand("{ECHOTEST}"));
+        Assert.Equal("很高兴程序运行一切正常", Assert.Single(await renderer.ExpandAsync("{ECHOTEST}", default)));
     }
 
     [Fact]
@@ -408,7 +424,7 @@ public sealed class ArchitectureGuardTests {
                     .Select(p => p.ParameterType)
                     .Append(method.ReturnType));
             Assert.DoesNotContain(exposed, t => t.Namespace?.StartsWith("Kook") == true ||
-                t.Namespace?.StartsWith("EleCho") == true);
+                t.Namespace?.StartsWith("QQBot") == true || t.Namespace?.StartsWith("EleCho") == true);
         }
     }
 }

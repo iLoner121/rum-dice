@@ -15,7 +15,6 @@ internal sealed class RoutingFixture : IDisposable {
     public ValueTask Dispatch(Message message) => Match.HandleMessageAsync(message, Executor);
     public EventManager Events { get; }
     public RumTimer Timer { get; }
-    public MessageProcessor Processor { get; }
     public ModuleBundle Bundle { get; }
     private readonly ServiceProvider _provider;
 
@@ -41,10 +40,9 @@ internal sealed class RoutingFixture : IDisposable {
         var factory = _provider.GetRequiredService<IServiceScopeFactory>();
         Renderer = new ReplyRenderer(providers, factory, limits, logger, texts);
         Match = new MatchCenter(logger);
-        Executor = new ModuleExecutor(factory, logger, new ActionExecutor(Sender.Client), Renderer, limits);
+        Executor = new ModuleExecutor(factory, logger, new ActionExecutor(Sender.Client), limits);
         Events = new EventManager(Executor, logger);
-        Timer = new RumTimer(Executor, logger, naming, limits);
-        Processor = new MessageProcessor(Renderer);
+        Timer = new RumTimer(Executor, logger, naming, limits, Renderer);
         Manager = new ModuleManager(Match, Events, Timer, Renderer, naming, limits);
         Bundle = _provider.GetRequiredService<ModuleBundle>();
     }

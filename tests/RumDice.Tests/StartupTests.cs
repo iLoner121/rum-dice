@@ -94,10 +94,11 @@ public sealed class StartupTests {
         string path = Path.Combine(temp.Root, "AppSetting.json");
         File.WriteAllText(path, """{"ServerConfig":{"QQbot":false,"KOOKbot":true,"KookToken":"xxx"}}""");
         Assert.Equal(0, (await Execute(temp.Root, "check")).Code);
-        var run = await Execute(temp.Root, "run");
-        Assert.Equal(1, run.Code);
-        Assert.Contains("ServerConfig.KookToken", run.Error);
-        Assert.DoesNotContain("xxx", run.Error);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(1, await Startup.ExecuteAsync(["probe"], temp.Root, output, error));
+        Assert.Contains("kook failed", output.ToString());
+        Assert.DoesNotContain("xxx", output.ToString() + error);
         Assert.Equal(2, (await Execute(temp.Root, "check", "--config", "relative.json")).Code);
         Assert.Equal(2, (await Execute(temp.Root, "run", "--unsupported", path)).Code);
         Assert.Equal(2, (await Execute(temp.Root, "run", "--config", path, "--instance-dir", temp.Root)).Code);
@@ -140,13 +141,15 @@ public sealed class StartupTests {
         File.WriteAllText(config, System.Text.Json.JsonSerializer.Serialize(new {
             ServerConfig = new {
                 QQbot = qqEnabled,
-                Location = "::1",
-                Port = 8080,
+                QQAppId = "1234567",
+                QQAppSecretEnv = "RUMDICE_STARTUP_TEST_SECRET",
                 KOOKbot = kookEnabled,
                 KookToken = "fixture-credential"
             }
         }));
         var timerCalls = new List<string>();
+        var previous = Environment.GetEnvironmentVariable("RUMDICE_STARTUP_TEST_SECRET");
+        Environment.SetEnvironmentVariable("RUMDICE_STARTUP_TEST_SECRET", "fixture");
         RecordingPlatformClient[] clients = [];
 
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
@@ -184,6 +187,7 @@ public sealed class StartupTests {
             Assert.Equal(0, runResult);
             Assert.Empty(error.ToString());
         } finally {
+            Environment.SetEnvironmentVariable("RUMDICE_STARTUP_TEST_SECRET", previous);
             ThreadPool.SetMaxThreads(maxWorkers, maxIo);
             ThreadPool.SetMinThreads(minWorkers, minIo);
         }
@@ -209,10 +213,21 @@ public sealed class StartupTests {
     }
 
     [Fact]
+    public async Task LegacyGatewayFieldsWarnWhenOfficialSettingsArePresent() {
+        using var temp = new TemporaryDirectory();
+        File.WriteAllText(Path.Combine(temp.Root, "AppSetting.json"),
+            """{"ServerConfig":{"QQbot":true,"KOOKbot":false,"QQAppId":"123456","Location":"localhost","Port":8080}}""");
+        var result = await Execute(temp.Root, "check");
+        Assert.Equal(0, result.Code);
+        Assert.Contains("Location/Port", result.Error);
+        Assert.DoesNotContain("123456", result.Error);
+    }
+
+    [Fact]
     public async Task FailedHostStartupDoesNotExposeConnectionDetails() {
         using var temp = new TemporaryDirectory();
         var path = Path.Combine(temp.Root, "AppSetting.json");
-        File.WriteAllText(path, """{"ServerConfig":{"QQbot":true,"KOOKbot":false}}""");
+        File.WriteAllText(path, """{"ServerConfig":{"QQbot":false,"KOOKbot":true,"KookToken":"fixture"}}""");
         using var error = new StringWriter();
         int result = await Startup.ExecuteAsync(["run"], temp.Root, TextWriter.Null, error,
             _ => throw new InvalidOperationException("test-only connection marker"));

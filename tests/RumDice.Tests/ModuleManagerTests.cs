@@ -56,7 +56,7 @@ public sealed class ModuleManagerTests {
         await f.Dispatch(TestMessages.Group("echo"));
         await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["pong", "pong", "greeting"], f.Sender.Sent.Select(s => s.Text));
-        Assert.Equal("value(draw:x)", f.Processor.Expand("{draw:x}"));
+        Assert.Equal("value(draw:x)", Assert.Single(await f.Renderer.ExpandAsync("{draw:x}", default)));
         f.Timer.RunDue(DateTimeOffset.Now.AddMinutes(3));
         Assert.Equal(["tick"], f.Log.Calls);
         Assert.Equal(5, activator.Resolutions);
@@ -104,7 +104,7 @@ public sealed class ModuleManagerTests {
     public void RegistrationBindsAllKindsWithoutChangingScannedDeclarationsOrRuleEquality() {
         using var f = new RoutingFixture();
         var raw = f.Bundle;
-        var prepared = ModuleSource.Prepare(raw, DIModuleActivator.Default).Bundle;
+        var prepared = ModuleSource.Prepare(raw, DIModuleActivator.Default, f.Renderer).Bundle;
 
         Assert.All(raw.MessageRuleTable, rule => Assert.False(rule.Handler.IsBound));
         Assert.All(raw.InlineTable, rule => Assert.False(rule.Handler.IsBound));
@@ -127,7 +127,7 @@ public sealed class ModuleManagerTests {
     [Fact]
     public void RuleCopiesKeepBindingsOnlyWhileTheMethodDeclarationIsUnchanged() {
         using var f = new RoutingFixture();
-        var bound = ModuleSource.Prepare(f.Bundle, DIModuleActivator.Default).Bundle;
+        var bound = ModuleSource.Prepare(f.Bundle, DIModuleActivator.Default, f.Renderer).Bundle;
         var inline = bound.InlineTable.Single(rule => rule.Prefix == "roll");
         var alias = inline with { Prefix = "alias" };
         Assert.Same(inline.Handler, alias.Handler);

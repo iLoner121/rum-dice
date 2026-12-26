@@ -31,21 +31,38 @@ public sealed class MessagePipelineTests : IDisposable {
     }
 
     private MessageSender CreateSender(params IPlatformClient[] clients) =>
-        new(_env, _routing.Processor, clients, _logger);
+        new(_env, clients, _logger);
+
+    [Fact]
+    public async Task ActionExecutorForwardsPreparedRepliesUnchanged() {
+        var sender = new RecordingSender();
+        var executor = new ActionExecutor(sender.Client);
+        var source = TestMessages.Group();
+        var reply = new Reply("{player}(split)literal") { QuoteId = "quote" }.Bind(source);
+        await executor.ExecuteAsync(new BotAction[] { reply }, default);
+        Assert.Same(reply, Assert.Single(sender.Sent));
+        Assert.Same(source.Link, reply.Link);
+        Assert.Equal("{player}(split)literal", reply.Text);
+        Assert.Equal("quote", reply.QuoteId);
+    }
 
     [Fact]
     public async Task FirstSendAndBatchRouteByTargetAndKeepOrderAndQuoteOnlyOnce() {
         var qq = new RecordingPlatformClient(Platform.QQ);
         var kook = new RecordingPlatformClient(Platform.Kook);
         using var sender = CreateSender(kook, qq);
-        var reply = TestMessages.ToGroup("one(split)two") with { ReplyToId = "-2" };
+        var reply = TestMessages.ToGroup("one(split)two") with { QuoteId = "-2" };
         await sender.SendMessageAsync(reply);
-        await sender.SendMessageAsync([TestMessages.ToGroup("three"), TestMessages.ToGroup("four")]);
+        var batch = new[] { TestMessages.ToGroup("{split}"), TestMessages.ToGroup("{player}") };
+        await sender.SendMessageAsync(batch);
         await sender.DrainOnceAsync(false);
         Assert.Empty(kook.Sent);
-        Assert.Equal(["one(split)two", "three", "four"], qq.Sent.Select(item => item.Text));
-        Assert.Equal("-2", qq.Sent[0].ReplyToId);
-        Assert.Null(qq.Sent[1].ReplyToId);
+        Assert.Equal(["one(split)two", "{split}", "{player}"], qq.Sent.Select(item => item.Text));
+        Assert.Same(reply, qq.Sent[0]);
+        Assert.Same(batch[0], qq.Sent[1]);
+        Assert.Same(batch[1], qq.Sent[2]);
+        Assert.Equal("-2", qq.Sent[0].QuoteId);
+        Assert.Null(qq.Sent[1].QuoteId);
         Assert.Equal("one(split)two", reply.Text);
         Assert.All(qq.Sent, part => Assert.Equal(reply.Target, part.Target));
     }
@@ -183,7 +200,7 @@ public sealed class MessagePipelineTests : IDisposable {
         }
 
         public Reply[] Forward(Message message) => [
-            new Reply { Text = "default", ReplyToId = message.Id },
+            new Reply { Text = "default", QuoteId = message.Id },
             new Reply { Text = "override", Target = new Target(Platform.QQ, "B", "private", "88") }
         ];
 
@@ -222,7 +239,7 @@ public sealed class MessagePipelineTests : IDisposable {
         var factory = provider.GetRequiredService<IServiceScopeFactory>();
         var texts = new ReplyTextStore(new DataCenter(_logger, _env), _env, _logger, limits);
         var renderer = new ReplyRenderer([], factory, limits, _logger, texts);
-        var executor = new ModuleExecutor(factory, _logger, new ActionExecutor(sender), renderer, limits);
+        var executor = new ModuleExecutor(factory, _logger, new ActionExecutor(sender), limits);
         var events = new EventManager(executor, _logger);
         var match = new MatchCenter(_logger);
         var manager = new ModuleManager(match, events, _routing.Timer, renderer, new ReplyNaming("RumDice.Module"), limits);
@@ -242,7 +259,9 @@ public sealed class MessagePipelineTests : IDisposable {
         await sender.DrainOnceAsync(false);
         Assert.Equal(["matched", "matched", "route", "default"], a.Sent.Select(r => r.Text));
         Assert.All(a.Sent, r => Assert.Equal(input.Target, r.Target));
-        Assert.Equal(input.Id, a.Sent.Last().ReplyToId);
+        Assert.Equal(input.Id, a.Sent.Last().QuoteId);
+        Assert.Same(input.Link, a.Sent.Last().Link);
+        Assert.Null(Assert.Single(b.Sent).Link);
         var other = Assert.Single(b.Sent);
         Assert.Equal("override", other.Text);
         Assert.Equal(new Target(Platform.QQ, "B", "private", "88"), other.Target);
@@ -251,7 +270,7 @@ public sealed class MessagePipelineTests : IDisposable {
     [Fact]
     public async Task HostRoutesInboundEventsInOrderAndExpandsRepliesBeforePlatformDelivery() {
         string config = Path.Combine(_temp.Root, "AppSetting.json");
-        File.WriteAllText(config, """{"ServerConfig":{"QQbot":true,"KOOKbot":true}}""");
+        File.WriteAllText(config, """{"ServerConfig":{"QQbot":true,"QQAppId":"1234567","KOOKbot":true}}""");
         string deck = Directory.CreateDirectory(Path.Combine(_temp.Root, "File", "Deck")).FullName;
         File.WriteAllText(Path.Combine(deck, "AllDeck.json"), """{"fileType":"Deck","table":{"测试":["愚者"]}}""");
         var probe = new Probe();

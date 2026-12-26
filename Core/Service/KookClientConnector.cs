@@ -1,53 +1,87 @@
 using System.Globalization;
+using System.Threading.Channels;
 using System.Diagnostics.CodeAnalysis;
 using Kook;
 using Kook.WebSocket;
 using RumDice.Framework;
 
 namespace RumDice.Core {
-    public sealed class KookClientConnector(RuntimeEnv env, IRumLogger logger) : IPlatformClient {
+    internal sealed class KookClientConnector(RuntimeEnv env, IRumLogger logger) : PlatformSession(env, logger) {
         private KookSocketClient? _client;
+        private readonly Channel<(SocketMessage Message, IUser Author)> _missingChat =
+            Channel.CreateBounded<(SocketMessage, IUser)>(256);
+        private Task? _lookup;
+        internal KookSocketConfig Config { get; init; } = new() {
+            DefaultRetryMode = RetryMode.AlwaysFail,
+            AlwaysDownloadUsers = false,
+            AlwaysDownloadVoiceStates = false,
+            AlwaysDownloadBoostSubscriptions = false,
+            MessageCacheSize = 100
+        };
+        public override Platform Platform => Platform.Kook;
+        public override bool IsEnabled => Settings.KOOKbot;
 
-        public Platform Platform => Platform.Kook;
-        public string ConnectionId { get; init; } = Platform.Kook.ToConnectionKey();
-        public bool IsEnabled => env.Setting.ServerConfig.KOOKbot;
-
-        public async ValueTask StartAsync(Action<Post> onReceived, CancellationToken cancellationToken = default) {
-            ArgumentNullException.ThrowIfNull(onReceived);
+        protected override async Task ConnectAsync(CancellationToken cancellationToken) {
+            var token = Settings.KookTokenEnv.Length == 0 ? Settings.KookToken
+                : Environment.GetEnvironmentVariable(Settings.KookTokenEnv);
+            if (string.IsNullOrWhiteSpace(token) || Placeholders.Contains(token.Trim())) {
+                Fail(Settings.KookTokenEnv.Length == 0
+                    ? "ServerConfig.KookToken 缺少有效凭据" : "ServerConfig.KookTokenEnv 缺少有效凭据");
+                return;
+            }
+            if (Settings.KookTokenEnv.Length == 0)
+                Logger.Warn(ConnectionId, "请将旧 KookToken 迁移到 KookTokenEnv");
+            var client = _client = new KookSocketClient(Config);
+            client.Ready += () => Online(client.CurrentUser?.Id, true);
+            client.Connected += () => Online(client.CurrentUser?.Id, false);
+            client.Disconnected += Disconnected;
+            client.Log += log => {
+                if (!Shutdown.IsCancellationRequested && log.Exception is { } error)
+                    Logger.Warn(ConnectionId, $"SDK {Describe(error)}");
+                return Task.CompletedTask;
+            };
+            client.MessageReceived += (message, author, channel) => ReceiveAsync(message, author, channel);
+            client.DirectMessageReceived += (message, author, channel) => ReceiveAsync(message, author, channel);
+            await client.LoginAsync(TokenType.Bot, token).WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            string token = env.Setting.ServerConfig.KookToken;
-            _client = new KookSocketClient(new KookSocketConfig {
-                AlwaysDownloadUsers = false,
-                AlwaysDownloadVoiceStates = false,
-                AlwaysDownloadBoostSubscriptions = false,
-                MessageCacheSize = 100,
-                LogLevel = LogSeverity.Debug
-            });
+            _lookup = ResolveChatsAsync();
+            await client.StartAsync();
+        }
 
-            _client.Log += msg => {
-                if (msg.Message is { } message)
-                    logger.Info(msg.Source, string.IsNullOrEmpty(token)
-                        ? message : message.Replace(token, "[REDACTED]", StringComparison.Ordinal));
+        private Task ReceiveAsync(SocketMessage message, IUser author, IMessageChannel channel) {
+            if (message.Type is not (MessageType.Text or MessageType.KMarkdown) || author.IsSystemUser ||
+                author.Id == _client?.CurrentUser?.Id || message.MentionedEveryone || message.MentionedHere)
                 return Task.CompletedTask;
-            };
+            if (channel is IDMChannel dm && (dm.ChatCode == Guid.Empty || dm.Recipient.Id != author.Id)) {
+                if (author.IsBot == false && !_missingChat.Writer.TryWrite((message, author)))
+                    Logger.Warn(ConnectionId, "私信会话查询队列已满");
+            } else {
+                Accept(message, author, channel);
+            }
+            return Task.CompletedTask;
+        }
 
-            _client.MessageReceived += (message, author, channel) => {
-                ReceiveMessage(message, author, channel, _client.CurrentUser?.Id, ConnectionId, logger, onReceived);
-                return Task.CompletedTask;
-            };
-            _client.DirectMessageReceived += (message, author, channel) => {
-                ReceiveMessage(message, author, channel, _client.CurrentUser?.Id, ConnectionId, logger, onReceived);
-                return Task.CompletedTask;
-            };
+        // 补查不能阻塞 SDK 心跳。缺少会话码时不能将作者 ID 当成 ChatCode。
+        private async Task ResolveChatsAsync() {
+            try {
+                await foreach (var (message, author) in _missingChat.Reader.ReadAllAsync(Shutdown)) {
+                    try {
+                        var dm = await author.CreateDMChannelAsync(new RequestOptions {
+                            CancellationToken = Shutdown, Timeout = 10000, RetryMode = RetryMode.AlwaysFail
+                        }).WaitAsync(TimeSpan.FromSeconds(10), Shutdown);
+                        if (dm.Recipient.Id != author.Id || dm.ChatCode == Guid.Empty)
+                            throw new InvalidDataException();
+                        Accept(message, author, dm);
+                    } catch (Exception ex) when (!Shutdown.IsCancellationRequested) {
+                        Logger.Warn(ConnectionId, $"私信会话解析失败 {Describe(ex)}");
+                    }
+                }
+            } catch (OperationCanceledException) when (Shutdown.IsCancellationRequested) { }
+        }
 
-            _client.JoinedGuild += guild => {
-                _client.StopAsync();
-                _client.StartAsync();
-                return Task.CompletedTask;
-            };
-
-            await _client.LoginAsync(TokenType.Bot, token);
-            await _client.StartAsync();
+        private void Accept(SocketMessage message, IUser author, IMessageChannel channel) {
+            if (!TryConvert(message, author, channel, _client?.CurrentUser?.Id, ConnectionId, Logger, out var post)) return;
+            Publish(post, TimeSpan.FromMinutes(10));
         }
 
         internal static void ReceiveMessage(IMessage? message, IUser? author, IMessageChannel? channel,
@@ -104,53 +138,66 @@ namespace RumDice.Core {
                     message.CleanContent ?? string.Empty, endpoint, address) {
                     RawText = raw ?? string.Empty,
                     ReplyTo = (message as IUserMessage)?.Quote?.QuotedMessageId is Guid quoted && quoted != Guid.Empty
-                        ? new MessageReference(quoted.ToString("D")) : null
+                        ? new Framework.MessageReference(quoted.ToString("D")) : null
                 };
                 return true;
             } catch (Exception ex) {
-                logger.Warn(ex, "KOOK 消息转换失败");
+                logger.Warn("KOOK", $"KOOK 消息转换失败 {Describe(ex)}");
                 return false;
             }
         }
 
-        internal static Quote? BuildQuote(Reply reply) {
-            if (reply.ReplyToId is not { } replyToId)
+        internal static Kook.MessageReference? BuildQuote(Reply reply) {
+            if (reply.QuoteId is not { } quoteId)
                 return null;
-            if (replyToId.Length != 36 || !Guid.TryParseExact(replyToId, "D", out var id) || id == Guid.Empty)
+            if (quoteId.Length != 36 || !Guid.TryParseExact(quoteId, "D", out var id) || id == Guid.Empty)
                 throw new ArgumentException("无效的 KOOK 引用消息标识", nameof(reply));
-            return new Quote(id);
+            return new Kook.MessageReference(id);
         }
 
         private static bool TryParseAddress(string address, out ulong id) =>
-            ulong.TryParse(address, NumberStyles.None, CultureInfo.InvariantCulture, out id) &&
+            ulong.TryParse(address, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id != 0 &&
             id.ToString(CultureInfo.InvariantCulture) == address;
 
-        public async ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default) {
-            cancellationToken.ThrowIfCancellationRequested();
-            var client = _client ?? throw new InvalidOperationException("KOOK 客户端尚未启动");
-            ArgumentNullException.ThrowIfNull(reply.Text);
-            string text = $"`{reply.Text}`";
-            var quote = BuildQuote(reply);
-            var target = reply.Target;
-            if (target?.Platform != Platform.Kook)
-                throw new ArgumentException("需要 KOOK 发送目标", nameof(reply));
+        protected override async Task SendCoreAsync(Reply reply, string account, CancellationToken token) {
+            var client = _client!;
+            var options = new RequestOptions { CancellationToken = token, Timeout = 10000, RetryMode = RetryMode.AlwaysFail };
+            var target = reply.Target!;
+            IMessageChannel? channel = target.EndpointType switch {
+                "channel" when TryParseAddress(target.Address, out var id) =>
+                    client.GetChannel(id) as ITextChannel ?? await client.Rest.GetChannelAsync(id, options) as ITextChannel,
+                "dm-chat" when Guid.TryParseExact(target.Address, "D", out var code) && code != Guid.Empty =>
+                    client.GetDMChannel(code) as IDMChannel ?? await client.Rest.GetDMChannelAsync(code, options),
+                "user" when TryParseAddress(target.Address, out var userId) =>
+                    await ResolveUserAsync(client, userId, options),
+                _ => throw new ArgumentException("无效的 KOOK 发送目标")
+            };
+            if (channel == null) throw new InvalidOperationException("KOOK 会话不存在或无访问权限");
+            if (channel is IDMChannel dm && target.EndpointType == "dm-chat" &&
+                (!dm.ChatCode.ToString("D").Equals(target.Address, StringComparison.OrdinalIgnoreCase) ||
+                 (reply.Link is { } origin && dm.Recipient.Id.ToString(CultureInfo.InvariantCulture) != origin.SenderId)))
+                throw new InvalidDataException("KOOK 会话不匹配");
+            var sent = await channel.SendTextAsync(Escape(reply.Text!), quote: BuildQuote(reply), options: options);
+            if (sent.Id == Guid.Empty) throw new InvalidDataException("KOOK 未返回消息 ID");
+        }
 
-            switch (target.EndpointType) {
-                case "channel" when TryParseAddress(target.Address, out var channelId) && channelId != 0:
-                    if (client.GetChannel(channelId) is SocketTextChannel channel)
-                        await channel.SendTextAsync(text, quote: quote);
-                    break;
-                case "dm-chat" when target.Address.Length == 36 &&
-                    Guid.TryParseExact(target.Address, "D", out var chatCode) && chatCode != Guid.Empty:
-                    if (client.GetDMChannel(chatCode) is { } dm)
-                        await dm.SendTextAsync(text, quote: quote);
-                    break;
-                case "user" when TryParseAddress(target.Address, out var userId) && userId != 0:
-                    if (client.GetUser(userId) is { } user)
-                        await user.SendTextAsync(text, quote: quote);
-                    break;
-                default:
-                    throw new ArgumentException("无效的 KOOK 发送目标", nameof(reply));
+        private static async Task<IDMChannel?> ResolveUserAsync(KookSocketClient client, ulong id, RequestOptions options) {
+            var user = client.GetUser(id) as IUser ?? await client.Rest.GetUserAsync(id, options);
+            return user == null ? null : await user.CreateDMChannelAsync(options);
+        }
+
+        internal static string Escape(string text) =>
+            System.Text.RegularExpressions.Regex.Replace(text, @"[\\`*~\[\]()_>|]", @"\$0");
+
+        protected override async Task CloseAsync() {
+            if (_client is not { } client) return;
+            try {
+                _missingChat.Writer.TryComplete();
+                if (_lookup != null) await _lookup;
+                await client.StopAsync();
+                await client.LogoutAsync();
+            } finally {
+                client.Dispose();
             }
         }
     }

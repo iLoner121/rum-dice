@@ -188,7 +188,7 @@ public sealed class ModuleInvocationTests {
         var rule = f.Rule("value") with { DeclaringType = Module, Method = method };
         var inline = new InlineRule("value", "test", Module, method, DIModuleActivator.Default);
         var source = f.Source("test", rule) with { InlineTable = [inline] };
-        var bound = ModuleSource.Prepare(source, DIModuleActivator.Default).Bundle;
+        var bound = ModuleSource.Prepare(source, DIModuleActivator.Default, f.Renderer).Bundle;
         var service = new Signatures();
         var token = new CancellationToken(true);
         var result = await bound.MessageRuleTable.Single().Handler.Invoker(service, TestMessages.Group(), Call(), token);
@@ -235,7 +235,7 @@ public sealed class ModuleInvocationTests {
         await f.Dispatch(TestMessages.Group("echo"));
         await f.Events.HandleEvent(EventType.MessageReceived, TestMessages.Group());
         Assert.Equal(["pong", "pong", "greeting"], f.Sender.Sent.Select(item => item.Text));
-        Assert.Equal("value(draw:x)", await f.Processor.ExpandAsync("{draw:x}"));
+        Assert.Equal("value(draw:x)", Assert.Single(await f.Renderer.ExpandAsync("{draw:x}", default)));
         await f.Timer.RunDueAsync(DateTimeOffset.Now.AddMinutes(2));
         Assert.Equal(["tick"], f.Log.Calls);
         Assert.Empty(f.Diagnostics);

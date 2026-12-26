@@ -33,14 +33,16 @@ public sealed class ReplyRenderer(IEnumerable<IReplyOverrideProvider> providers,
         return await render.RunAsync(plan, null);
     }
 
+    internal RenderBudget CreateBudget(CancellationToken token) => new(limits, token);
+
     internal async ValueTask<IReadOnlyList<Reply>> RenderAsync(ReplyDefinition definition, Reply reply, Post? post,
-        Context context, CallHistory history, RenderBudget budget, int index) {
+        Context context, RenderBudget budget, int index) {
         var plan = Select(definition, post, context, reply.Target!, budget, index) ?? texts.Resolve(definition);
         if (definition.IsFallback && ReferenceEquals(plan, definition.Plan) && !reply.Data!.ValueTable.ContainsKey("result")) {
             logger.Warn("Reply", $"MissingField trace={context.TraceId} handler={definition.Id} item={index}");
             return [];
         }
-        var render = new RenderSession(this, history, post, definition, reply.Data, budget, factory, logger, index);
+        var render = new RenderSession(this, context.History, post, definition, reply.Data, budget, factory, logger, index);
         var segments = await render.RunAsync(plan, context);
         return segments.Select((text, i) => reply.Rendered(text, i == 0)).ToArray();
     }

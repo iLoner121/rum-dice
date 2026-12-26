@@ -5,7 +5,18 @@ using Xunit;
 namespace RumDice.Tests;
 
 public sealed class ReplyRendererTests {
+    private sealed record OtherAction : BotAction;
+
     private sealed class Probe : IModuleActivator {
+        public OtherAction Other { get; } = new();
+
+        [ReplyText("收到 {name}{split}已完成", "name")]
+        public BotAction[] Mixed() => [
+            new Reply(ReplyData.From(("name", "小明"))) { QuoteId = "quote" },
+            Other,
+            new Reply("{name}")
+        ];
+
         public List<Context> Calls { get; } = [];
         public List<Reply> Batch { get; set; } = [];
         public Func<string, ReplyData?> Respond { get; set; } = s => ReplyData.From(s);
@@ -86,6 +97,34 @@ public sealed class ReplyRendererTests {
 
     private static Reply Template(string text) => new(ReplyData.Template(text));
     private static Message Request => TestMessages.Group("  Go test");
+
+    [Fact]
+    public async Task BoundMethodReturnsFinishedRepliesAndPreservesOtherActionsWithoutExecutingThem() {
+        using var f = new RoutingFixture();
+        var probe = new Probe();
+        var source = ModuleSource.Prepare(Probe.Rules("Mixed"), probe, f.Renderer);
+        var handler = source.Bundle.MessageRuleTable.Single().Handler;
+        var message = Request;
+        var context = new CallHistory(DispatchType.Message, 1).Enter(CallType.MessageMatch, handler.HandlerId);
+
+        var result = await handler.Invoker(probe, message, context, default);
+
+        Assert.Collection(result,
+            first => Check(first, "收到 小明", "quote"),
+            second => Check(second, "已完成", null),
+            other => Assert.Same(probe.Other, other),
+            literal => Check(literal, "{name}", null));
+        Assert.Empty(f.Sender.Sent);
+
+        void Check(BotAction action, string text, string? quote) {
+            var reply = Assert.IsType<Reply>(action);
+            Assert.Null(reply.Data);
+            Assert.Equal(text, reply.Text);
+            Assert.Equal(message.Target, reply.Target);
+            Assert.Same(message.Link, reply.Link);
+            Assert.Equal(quote, reply.QuoteId);
+        }
+    }
 
     [Fact]
     public async Task RewardResolvesOnDemandAndTracksActualParentAcrossNestedTemplates() {
@@ -177,7 +216,7 @@ public sealed class ReplyRendererTests {
         var rule = source.MessageRuleTable.Single();
         var start = new EventBinding(EventType.Start, "test", rule.DeclaringType, rule.Method, probe);
         source = source with { EventTable = [start, start with { EventType = EventType.MessageReceived }] };
-        var bound = ModuleSource.Prepare(source, probe).Bundle;
+        var bound = ModuleSource.Prepare(source, probe, f.Renderer).Bundle;
         Assert.All(bound.EventTable, e => Assert.Same(bound.MessageRuleTable.Single().Handler.Definition, e.Handler.Definition));
         f.Manager.Load(source, probe);
         await f.Events.HandleEvent(EventType.Start);
@@ -211,18 +250,22 @@ public sealed class ReplyRendererTests {
         });
         using var f = new RoutingFixture(null, provider);
         int count = 0;
-        var shared = Template("{draw:x}") with { ReplyToId = "quote" };
+        var shared = Template("{draw:x}") with { QuoteId = "quote" };
         shared.SetFeature("feature");
         var probe = new Probe {
             Batch = [shared, shared, shared with { Target = TestMessages.Direct().Target }],
             Respond = _ => ReplyData.From((++count).ToString())
         };
         f.Manager.Load(Probe.Rules("Strict"), probe);
-        await f.Dispatch(Request);
+        var request = Request;
+        await f.Dispatch(request);
+        Assert.Null(shared.Link);
+        Assert.All(f.Sender.Sent.Take(4), item => Assert.Same(request.Link, item.Link));
+        Assert.All(f.Sender.Sent.Skip(4), item => Assert.Null(item.Link));
         Assert.Equal(3, count);
         Assert.Equal([Request.Target, Request.Target, TestMessages.Direct().Target], targets);
         Assert.Equal(["1", "1", "2", "2", "3", "3"], f.Sender.Sent.Select(s => s.Text));
-        Assert.Equal(["quote", null, "quote", null, "quote", null], f.Sender.Sent.Select(s => s.ReplyToId));
+        Assert.Equal(["quote", null, "quote", null, "quote", null], f.Sender.Sent.Select(s => s.QuoteId));
         Assert.All(f.Sender.Sent, s => Assert.Equal("feature", s.GetFeature<string>()));
         Assert.All(probe.Calls.Skip(1), c => Assert.Equal(1, c.Parent!.Id));
         Assert.Throws<InvalidOperationException>(() => shared with { Text = "both" });
@@ -305,7 +348,7 @@ public sealed class ReplyRendererTests {
         Assert.Equal(["Warn", "Error"], f.Diagnostics);
         Assert.All(f.Messages, m => Assert.DoesNotContain("secret", m));
         Assert.Equal(CallStatusType.Failed, probe.Calls[3].Current.Status);
-        Assert.Equal("{player}{TAIL}", await f.Processor.ExpandAsync("{player}{%draw:x}"));
+        Assert.Equal("{player}{TAIL}", Assert.Single(await f.Renderer.ExpandAsync("{player}{%draw:x}", default)));
     }
 
     [Fact]

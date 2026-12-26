@@ -6,7 +6,6 @@ namespace RumDice.Core;
 
 public sealed class MessageSender(
     RuntimeEnv env,
-    MessageProcessor processor,
     IEnumerable<IPlatformClient> platformClients,
     IRumLogger logger) : IMessageSender, IDisposable {
     private readonly FrozenDictionary<string, IPlatformClient> _clientTable = BuildClientTable(platformClients);
@@ -29,32 +28,32 @@ public sealed class MessageSender(
 
     /// <summary>按原消息的来源生成文本回复并入队。</summary>
     public ValueTask SendMessageAsync(string text, Message source, CancellationToken cancellationToken = default) =>
-        SendMessageAsync(new Reply { Text = text, Target = source.Target }, cancellationToken);
+        SendMessageAsync(new Reply(text).Bind(source), cancellationToken);
 
-    public async ValueTask SendMessageAsync(Reply reply, CancellationToken cancellationToken = default) {
+    public ValueTask SendMessageAsync(Reply reply, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
+        Validate(reply);
+        _replyQueue.Enqueue(reply);
+        return ValueTask.CompletedTask;
+    }
+
+    // 整批验证通过后才入队，避免后面的无效回复导致部分发送。
+    public ValueTask SendMessageAsync(IReadOnlyList<Reply> replyList, CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(replyList);
+        foreach (var reply in replyList)
+            Validate(reply);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var reply in replyList)
+            _replyQueue.Enqueue(reply);
+        return ValueTask.CompletedTask;
+    }
+
+    private static void Validate(Reply reply) {
         ArgumentNullException.ThrowIfNull(reply);
         ArgumentNullException.ThrowIfNull(reply.Target, nameof(Reply.Target));
         ArgumentNullException.ThrowIfNull(reply.Text, nameof(Reply.Text));
-        Enqueue(await processor.ProcessAsync(reply, cancellationToken), cancellationToken);
-    }
-
-    // 先检查整批目标，避免错误的主动发送引发模板执行或部分入队。
-    public async ValueTask SendMessageAsync(IReadOnlyList<Reply> replyList, CancellationToken cancellationToken = default) {
-        cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(replyList);
-        foreach (var reply in replyList) {
-            ArgumentNullException.ThrowIfNull(reply);
-            ArgumentNullException.ThrowIfNull(reply.Target, nameof(Reply.Target));
-            ArgumentNullException.ThrowIfNull(reply.Text, nameof(Reply.Text));
-        }
-        Enqueue(await processor.ProcessAsync(replyList, cancellationToken), cancellationToken);
-    }
-
-    private void Enqueue(List<Reply> segments, CancellationToken token) {
-        token.ThrowIfCancellationRequested();
-        foreach (var segment in segments)
-            _replyQueue.Enqueue(segment);
     }
 
     /// <summary>启动定时发送，按配置间隔检查队列。</summary>

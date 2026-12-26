@@ -1,8 +1,4 @@
-using System.Reflection;
 using System.Text.Json;
-using EleCho.GoCqHttpSdk;
-using EleCho.GoCqHttpSdk.Message;
-using EleCho.GoCqHttpSdk.Post;
 using Kook;
 using RumDice.Core;
 using RumDice.Framework;
@@ -41,7 +37,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal(channel, RoundTrip(channel));
         Assert.Equal(sender, RoundTrip(sender));
         Assert.Equal(target, RoundTrip(target));
-        Assert.Equal(id, RoundTrip(new MessageReference(id)).Id);
+        Assert.Equal(id, RoundTrip(new Framework.MessageReference(id)).Id);
         Assert.NotEqual(channel, new Scope(ScopeType.Group, id));
         Assert.NotEqual((Platform.QQ, channel), (Platform.Kook, channel));
         Assert.NotEqual(account, new Connection("bot", Platform.Kook, id));
@@ -71,16 +67,24 @@ public sealed class MessageModelAndConversionTests {
             ScopeChain.Single(guild), "hi", "guild", "3"));
     }
 
+    private static async Task<IReadOnlyList<Reply>> RenderSegments(Message source, Reply reply) {
+        using var fixture = new RoutingFixture();
+        using var budget = fixture.Renderer.CreateBudget(default);
+        var context = new CallHistory(DispatchType.Message, 1).Enter(CallType.MessageMatch, "test");
+        var definition = new ReplyDefinition("test", null, budget.Limits);
+        return await fixture.Renderer.RenderAsync(definition, reply, source, context, budget, 0);
+    }
+
     [Fact]
-    public void FeaturesAreIndependentAcrossSegments() {
+    public async Task FeaturesAreIndependentAcrossSegments() {
         var post = TestMessages.Group();
         Assert.Null(post.GetFeature<Sender>());
         post.SetFeature(post.Sender);
         Assert.True(post.TryGetFeature<Sender>(out var quote));
-        var reply = TestMessages.ToGroup("one(split)two");
+        var reply = new Reply(ReplyData.Template("one{split}two")).Bind(post);
         reply.SetFeature(quote);
-        using var f = new RoutingFixture();
-        var parts = f.Processor.Split(reply.Text!, reply);
+        var parts = await RenderSegments(post, reply);
+        Assert.Equal(["one", "two"], parts.Select(part => part.Text));
         parts[0].SetFeature(new Sender("2", "other"));
         Assert.Same(quote, parts[1].GetFeature<Sender>());
         Assert.Same(quote, reply.GetFeature<Sender>());
@@ -101,91 +105,13 @@ public sealed class MessageModelAndConversionTests {
         Assert.True(message.Timestamp > Instant);
     }
 
-    [Fact]
-    public void QQInboundTimestampsPreserveTheSameInstant() {
-        var context = Context<CqPrivateMessagePostContext>();
-        context.UserId = 7;
-        context.MessageId = 8;
-        context.Sender = Sdk<CqMessageSender>();
-        context.Message = new CqMessage("hello");
-        foreach (var time in new[] { Instant.DateTime, Instant.UtcDateTime, Instant.LocalDateTime }) {
-            context.Time = time;
-            var message = ConvertQQ(context);
-            Assert.Equal(TimeSpan.Zero, message.Timestamp.Offset);
-            Assert.Equal(1700000000000, message.Timestamp.ToUnixTimeMilliseconds());
-        }
-    }
-
-    // SDK 仅提供内部构造器。用真实上下文填入与反序列化后相同的属性，不创建会话。
-    private static T Sdk<T>() where T : class => (T)Activator.CreateInstance(typeof(T), nonPublic: true)!;
-
-    private static T Context<T>() where T : CqPostContext {
-        var context = Sdk<T>();
-        context.SelfId = 100;
-        context.Time = Instant.DateTime;
-        return context;
-    }
-
-    private Message ConvertQQ(CqPostContext context) {
-        var received = new List<Post>();
-        QQClientConnector.ReceivePost(context, "qq2", _logger, received.Add);
-        Assert.Empty(_warnings);
-        var item = Assert.IsType<Message>(Assert.Single(received));
-        Assert.Equal(Instant, item.Timestamp);
-        Assert.Equal(new Connection("qq2", Platform.QQ, "100"), item.Connection);
-        return item;
-    }
-
-    [Fact]
-    public void QQMessagesKeepSenderTextAndReferencesInBothDirections() {
-        var group = Context<CqGroupMessagePostContext>();
-        group.GroupId = 42;
-        group.UserId = 7;
-        group.MessageId = -12;
-        group.Sender = Sdk<CqGroupMessageSender>();
-        typeof(CqGroupMessageSender)
-            .GetField("<Card>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(group.Sender, "card");
-        group.Message = new CqMessage { new CqReplyMsg(9), new CqTextMsg("hello") };
-        group.RawMessage = "[CQ:reply,id=9]hello";
-        var post = ConvertQQ(group);
-        Assert.Equal(new Sender("7", "card"), post.Sender);
-        Assert.Equal("-12", post.Id);
-        Assert.Equal("hello", post.Text);
-        Assert.Equal(group.RawMessage, post.RawText);
-        Assert.Equal("9", post.ReplyTo?.Id);
-        Assert.Equal(new Target(Platform.QQ, "qq2", "group", "42"), post.Target);
-        using var f = new RoutingFixture();
-        var reply = new Reply { Text = "one(split)two", Target = post.Target, ReplyToId = post.Id };
-        var segments = f.Processor.Split(reply.Text!, reply);
-        var (address, first) = QQClientConnector.BuildMessage(segments[0]);
-        Assert.Equal(42, address);
-        Assert.Equal(-12, Assert.IsType<CqReplyMsg>(first[0]).Id);
-        Assert.Equal("one", Assert.IsType<CqTextMsg>(first[1]).Text);
-        Assert.IsType<CqTextMsg>(Assert.Single(QQClientConnector.BuildMessage(segments[1]).Message));
-
-        var direct = Context<CqPrivateMessagePostContext>();
-        direct.UserId = 7;
-        direct.MessageId = 12;
-        direct.Sender = Sdk<CqMessageSender>();
-        direct.Message = new CqMessage("hi");
-        var dm = ConvertQQ(direct);
-        Assert.Equal(new Target(Platform.QQ, "qq2", "private", "7"), dm.Target);
-        Assert.Null(dm.ReplyTo);
-        Assert.Throws<ArgumentException>(() => QQClientConnector.BuildMessage(reply with { ReplyToId = "0" }));
-        Assert.Throws<ArgumentException>(() => QQClientConnector.BuildMessage(reply with { ReplyToId = "0001" }));
-        Assert.Throws<ArgumentException>(() => QQClientConnector.BuildMessage(reply with {
-            Target = new Target(Platform.Kook, "kook", "channel", "7")
-        }));
-    }
-
     private static IUserMessage KookMessage(Guid id, bool quote = true) =>
         InterfaceStub.Create<IUserMessage>((method, _) => method.Name switch {
             "get_Id" => id,
             "get_Content" => "raw",
             "get_CleanContent" => "clean",
             "get_Timestamp" => Instant.ToOffset(TimeSpan.FromHours(8)),
-            "get_Quote" => quote ? new Quote(Previous) : null,
+            "get_Quote" => quote ? new Kook.MessageReference(Previous) : null,
             _ => throw new InvalidOperationException(method.Name)
         });
 
@@ -209,7 +135,7 @@ public sealed class MessageModelAndConversionTests {
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void KookChannelPreservesHierarchyAndQuotesOnlyFirstSegment(bool grouped) {
+    public async Task KookChannelPreservesHierarchyAndQuotesOnlyFirstSegment(bool grouped) {
         Assert.True(KookClientConnector.TryConvert(KookMessage(Source), Author("nick"), Channel(grouped ? 7UL : null),
             99, "kook2", _logger, out var post), string.Join(", ", _warnings));
         var group = Assert.IsType<Message>(post);
@@ -227,8 +153,8 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal(grouped ? 3 : 2, group.ScopeChain.Count);
         Assert.Equal(grouped ? new Scope(ScopeType.Category, "7") : null, group.ScopeChain.Find(ScopeType.Category));
         Assert.Equal(new Target(Platform.Kook, "kook2", "channel", (ulong.MaxValue - 1).ToString()), group.Target);
-        using var f = new RoutingFixture();
-        var parts = f.Processor.Split("one(split)two", new Reply { Text = "one(split)two", Target = group.Target, ReplyToId = group.Id });
+        var reply = new Reply(ReplyData.Template("one{split}two")) { QuoteId = group.Id }.Bind(group);
+        var parts = await RenderSegments(group, reply);
         Assert.Equal(Source, KookClientConnector.BuildQuote(parts[0])?.QuotedMessageId);
         Assert.Null(KookClientConnector.BuildQuote(parts[1]));
         Assert.Empty(_warnings);
@@ -248,20 +174,13 @@ public sealed class MessageModelAndConversionTests {
         Assert.Null(post.ReplyTo);
         Assert.Equal(new Scope(ScopeType.Direct, ulong.MaxValue.ToString()), Assert.Single(post.ScopeChain));
         Assert.Equal(new Target(Platform.Kook, "kook2", "dm-chat", chat.ToString()), post.Target);
-        Assert.Equal(Source, KookClientConnector.BuildQuote(new Reply { Text = "ok", Target = post.Target, ReplyToId = post.Id })?.QuotedMessageId);
+        Assert.Equal(Source, KookClientConnector.BuildQuote(new Reply { Text = "ok", Target = post.Target, QuoteId = post.Id })?.QuotedMessageId);
     }
 
     [Fact]
     public void InvalidContextsWarnAndNeverReachReceiver() {
         int calls = 0;
         void Receive(Post post) => calls++;
-        var qq = Context<CqPrivateMessagePostContext>();
-        qq.UserId = 8;
-        qq.MessageId = 9;
-        qq.Message = new CqMessage("hi");
-        qq.Sender = null!;
-        QQClientConnector.ReceivePost(qq, "qq", _logger, Receive);
-        Assert.Contains("QQ CqPrivateMessagePostContext", Assert.Single(_warnings));
         var message = KookMessage(Source);
         var author = Author();
         var channel = Channel();
@@ -272,7 +191,7 @@ public sealed class MessageModelAndConversionTests {
         KookClientConnector.ReceiveMessage(message, author, null, 1, "k", _logger, Receive);
         KookClientConnector.ReceiveMessage(broken, author, channel, 1, "k", _logger, Receive);
         Assert.Equal(0, calls);
-        Assert.Equal(6, _warnings.Count);
-        Assert.All(_warnings.Skip(1), warning => Assert.Contains("KOOK", warning));
+        Assert.Equal(5, _warnings.Count);
+        Assert.All(_warnings, warning => Assert.Contains("KOOK", warning));
     }
 }

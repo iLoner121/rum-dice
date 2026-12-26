@@ -15,7 +15,9 @@ public sealed record Reply : BotAction {
     }
     public ReplyData? Data { get; }
     public Target? Target { get; init; }
-    public string? ReplyToId { get; init; }
+    internal ReplyLink? Link { get; private init; }
+    /// <summary>可选的可见引用。分段时只保留在首段。</summary>
+    public string? QuoteId { get; init; }
 
     public Reply() { }
 
@@ -27,7 +29,8 @@ public sealed record Reply : BotAction {
 
     internal Reply Rendered(string text, bool first) => new(text) {
         Target = Target,
-        ReplyToId = first ? ReplyToId : null,
+        Link = Link,
+        QuoteId = first ? QuoteId : null,
         _featureTable = _featureTable is null ? null : new(_featureTable)
     };
 
@@ -36,9 +39,18 @@ public sealed record Reply : BotAction {
         _text = source.Text;
         Data = source.Data;
         Target = source.Target;
-        ReplyToId = source.ReplyToId;
+        QuoteId = source.QuoteId;
+        Link = source.Link;
         if (source._featureTable is not null)
             _featureTable = new(source._featureTable);
+    }
+
+    // 由框架为本次调用生成副本，不能让共享模板携带上一次的关联。
+    internal Reply Bind(Message? source) {
+        var target = Target ?? source?.Target
+            ?? throw new InvalidOperationException("没有消息来源，发送动作必须指定目标");
+        var link = source?.Target == target ? source.Link : null;
+        return Target == target && Link == link ? this : this with { Target = target, Link = link };
     }
 
     private Dictionary<Type, object>? _featureTable;

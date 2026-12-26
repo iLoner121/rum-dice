@@ -29,9 +29,9 @@ public sealed class TemplateTests {
     }
 
     [Fact]
-    public void EscapedBracesAndLegacySplitTextStayLiteral() {
+    public async Task EscapedBracesAndLegacySplitTextStayLiteral() {
         using var fixture = new RoutingFixture();
-        Assert.Equal("{roll}(split)", fixture.Processor.Expand("{{roll}}(split)"));
+        Assert.Equal("{roll}(split)", Assert.Single(await fixture.Renderer.ExpandAsync("{{roll}}(split)", default)));
         Assert.Empty(fixture.Diagnostics);
     }
 }

@@ -106,10 +106,10 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
     public async Task ExplicitDeckTemplatesExpandInCommandsAndInlineWithCycleProtection() {
         await SendGroupAsync(".draw 套牌");
         Assert.Equal("套牌：抽到秘密和新", Assert.Single(_platform.Sent).Text);
-        var processor = _host.Services.GetRequiredService<MessageProcessor>();
-        Assert.Equal("原有", processor.Expand("{draw:保留}"));
-        Assert.Equal("抽到秘密和新", processor.Expand("{draw:套牌}"));
-        Assert.Equal("{draw:循环}", processor.Expand("{draw:循环}"));
+        var renderer = _host.Services.GetRequiredService<ReplyRenderer>();
+        Assert.Equal("原有", Assert.Single(await renderer.ExpandAsync("{draw:保留}", default)));
+        Assert.Equal("抽到秘密和新", Assert.Single(await renderer.ExpandAsync("{draw:套牌}", default)));
+        Assert.Equal("{draw:循环}", Assert.Single(await renderer.ExpandAsync("{draw:循环}", default)));
     }
 
     [Fact]
@@ -119,10 +119,10 @@ public sealed class BuiltInModuleTests : IAsyncLifetime {
         await SendGroupAsync(".draw 非法");
         Assert.Equal(["牌面：{draw:塔罗}{split}", "没有这个名字的牌堆哦", "没有这个名字的牌堆哦"],
             _platform.Sent.Select(r => r.Text));
-        var processor = _host.Services.GetRequiredService<MessageProcessor>();
-        Assert.Equal("秘密", processor.Expand("{DRAW:隐藏}"));
-        Assert.Equal("{draw:塔罗}{split}", processor.Expand("{draw:牌面}"));
-        Assert.Equal("{draw:不存在}", processor.Expand("{draw:不存在}"));
+        var renderer = _host.Services.GetRequiredService<ReplyRenderer>();
+        Assert.Equal("秘密", Assert.Single(await renderer.ExpandAsync("{DRAW:隐藏}", default)));
+        Assert.Equal("{draw:塔罗}{split}", Assert.Single(await renderer.ExpandAsync("{draw:牌面}", default)));
+        Assert.Equal("{draw:不存在}", Assert.Single(await renderer.ExpandAsync("{draw:不存在}", default)));
     }
 
     [Fact]

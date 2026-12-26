@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RumDice.Framework;
@@ -5,6 +7,7 @@ using RumDice.Framework;
 namespace RumDice.Core.Startup;
 
 internal sealed record LaunchConfiguration {
+    internal bool LegacyGateway { get; init; }
     public string ConfigPath { get; init; }
     public RuntimeEnv Env { get; init; }
     public AppSetting Settings => Env.Setting;
@@ -29,7 +32,7 @@ internal sealed record LaunchConfiguration {
         RejectAmbiguousFields(json, "configuration");
         var server = ReadSection(json, "ServerConfig");
         ValidateTypes(server, "ServerConfig", JTokenType.Boolean, "QQbot", "KOOKbot");
-        ValidateTypes(server, "ServerConfig", JTokenType.String, "Location", "KookToken");
+        ValidateTypes(server, "ServerConfig", JTokenType.String, "Location", "KookToken", "QQAppId", "QQAppSecretEnv", "KookTokenEnv");
         ValidateTypes(server, "ServerConfig", JTokenType.Integer, "Port");
         var user = ReadSection(json, "UserConfig");
         ValidateTypes(user, "UserConfig", JTokenType.Boolean, "IsListen", "IsUsingPlugin", "IsLocked");
@@ -64,20 +67,29 @@ internal sealed record LaunchConfiguration {
         if (run && !platforms.QQbot && !platforms.KOOKbot)
             throw new InvalidDataException("Enable a platform in ServerConfig or use check mode.");
 
-        if (run ? platforms.QQbot : server?.GetValue("QQbot", StringComparison.OrdinalIgnoreCase)?.Value<bool>() == true) {
-            if (Uri.CheckHostName(platforms.Location) == UriHostNameType.Unknown)
-                throw new InvalidDataException("ServerConfig.Location must be a hostname or IP address.");
-            if (platforms.Port == 0)
-                throw new InvalidDataException("ServerConfig.Port must be between 1 and 65535.");
+        if (server?.GetValue("Location", StringComparison.OrdinalIgnoreCase)?.Value<string>() is { } location &&
+            Uri.CheckHostName(location) == UriHostNameType.Unknown)
+            throw new InvalidDataException("ServerConfig.Location must be a hostname or IP address.");
+
+        // 这里只检查配置格式。check 不接触环境变量中的密钥。
+        const string variable = @"\A[A-Za-z_][A-Za-z0-9_]*\z";
+        if (platforms.QQbot) {
+            if (!int.TryParse(platforms.QQAppId, NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id <= 0)
+                throw new InvalidDataException("ServerConfig.QQAppId must be a positive QQ application ID.");
+            if (!Regex.IsMatch(platforms.QQAppSecretEnv, variable))
+                throw new InvalidDataException("ServerConfig.QQAppSecretEnv must be an environment variable name.");
+        }
+        if (platforms.KOOKbot && platforms.KookTokenEnv.Length > 0) {
+            if (!string.IsNullOrWhiteSpace(platforms.KookToken))
+                throw new InvalidDataException("Configure only one of ServerConfig.KookToken and KookTokenEnv.");
+            if (!Regex.IsMatch(platforms.KookTokenEnv, variable))
+                throw new InvalidDataException("ServerConfig.KookTokenEnv must be an environment variable name.");
         }
 
-        if (run && platforms.KOOKbot &&
-            (string.IsNullOrWhiteSpace(platforms.KookToken) ||
-             new[] { "xxx", "token", "your_token", "your-token", "replace-me" }
-                 .Contains(platforms.KookToken.Trim(), StringComparer.OrdinalIgnoreCase)))
-            throw new InvalidDataException("ServerConfig.KookToken must contain a real KOOK bot credential.");
-
-        return new LaunchConfiguration(path, env);
+        return new LaunchConfiguration(path, env) {
+            LegacyGateway = platforms.QQbot && (server?.GetValue("Location", StringComparison.OrdinalIgnoreCase) != null ||
+                server?.GetValue("Port", StringComparison.OrdinalIgnoreCase) != null)
+        };
     }
 
     private static JObject? ReadSection(JObject json, string name) {
