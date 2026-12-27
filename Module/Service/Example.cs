@@ -5,7 +5,7 @@ namespace RumDice.Module {
     [RumModule]
     public class Example {
         [CommandMatch("echo", AllowBare = true)]
-        [ReplyText("你刚才发出的语句是：{text}", "text")]
+        [ReplyText("{text}", "text")]
         public ReplyData TestEcho(Message message, Context context) {
             int start = context.Match?.ArgumentStart ?? throw new InvalidOperationException("缺少命令命中位置");
             return ReplyData.From(("text", message.Text[start..].TrimStart(' ')));

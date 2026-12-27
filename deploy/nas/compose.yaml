@@ -1,0 +1,29 @@
+services:
+  rumdice:
+    image: ${RUMDICE_RUNTIME:-mcr.microsoft.com/dotnet/runtime:10.0}
+    user: "${RUMDICE_UID:?Set the NAS user ID}:${RUMDICE_GID:?Set the NAS group ID}"
+    working_dir: /app
+    entrypoint: ["/bin/sh", "/start.sh"]
+    command: ["run"]
+    restart: unless-stopped
+    stop_grace_period: 40s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    environment:
+      HOME: /tmp
+      DOTNET_EnableDiagnostics: "0"
+    volumes:
+      - ./releases/${RUMDICE_RELEASE:?Set a release directory}:/app:ro
+      - ./start.sh:/start.sh:ro
+      - ./instance/AppSetting.json:/instance/AppSetting.json:ro
+      - ./instance/File:/instance/File:rw
+      - ./instance/Log:/instance/Log:rw
+      - ./secrets:/run/secrets:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

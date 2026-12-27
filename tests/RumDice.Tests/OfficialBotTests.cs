@@ -74,7 +74,7 @@ public sealed class OfficialBotTests {
             Assert.Equal(TimeSpan.Zero, group.Timestamp.Offset);
             await receiver.DispatchAsync(group);
             await sender.DrainOnceAsync(false);
-            Assert.Equal("你刚才发出的语句是：G", Assert.Single(rest.Sent).Text);
+            Assert.Equal("G", Assert.Single(rest.Sent).Text);
 
             ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await socket.Push("""{"op":7,"d":null}""");

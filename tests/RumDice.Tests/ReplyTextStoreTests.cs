@@ -39,6 +39,26 @@ public sealed class ReplyTextStoreTests : IDisposable {
         await host.Services.GetRequiredService<MessageSender>().DrainOnceAsync(false);
     }
 
+    [Fact]
+    public async Task DefaultEchoReturnsOnlyTheLiteralArgumentInItsOriginalChat() {
+        using var host = await Start(null);
+        await Send(host, "你好");
+        await Send(host, "echo");
+        await Send(host, "echo   ");
+        await Send(host, "echo 你好");
+        var reply = Assert.Single(_platform.Sent);
+        Assert.Equal("你好", reply.Text);
+        Assert.Equal(TestMessages.Direct().Target, reply.Target);
+
+        const string text = "第一行  保留空格\n{player}{split}{draw:奖励}";
+        var message = TestMessages.Group("echo " + text);
+        await host.Services.GetRequiredService<PostReceiver>().DispatchAsync(message);
+        await host.Services.GetRequiredService<MessageSender>().DrainOnceAsync(false);
+        Assert.Equal(2, _platform.Sent.Count);
+        Assert.Equal(text, _platform.Sent[1].Text);
+        Assert.Equal(message.Target, _platform.Sent[1].Target);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("broken")]
@@ -51,7 +71,7 @@ public sealed class ReplyTextStoreTests : IDisposable {
     public async Task InvalidOrMissingTableFallsBackWithoutWriting(string? json) {
         using var host = await Start(json);
         await Send(host, "  。EcHo  {draw:奖励}(split){split}");
-        Assert.Equal("你刚才发出的语句是：{draw:奖励}(split){split}", Assert.Single(_platform.Sent).Text);
+        Assert.Equal("{draw:奖励}(split){split}", Assert.Single(_platform.Sent).Text);
         if (json == null)
             Assert.False(File.Exists(PathToFile));
         else
@@ -100,7 +120,7 @@ public sealed class ReplyTextStoreTests : IDisposable {
         Assert.Equal("System/Text/ReplyTable.json", launch.Settings.FileConfig.ReplyTable);
         using var host = await Start(null);
         await Send(host, "echo hi");
-        Assert.Equal("你刚才发出的语句是：hi", Assert.Single(_platform.Sent).Text);
+        Assert.Equal("hi", Assert.Single(_platform.Sent).Text);
         Assert.Equal(names, Directory.GetFiles(directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         foreach (var name in names)
             Assert.Equal(System.Text.Encoding.UTF8.GetBytes(legacy), File.ReadAllBytes(Path.Combine(directory, name)));
