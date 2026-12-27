@@ -9,10 +9,11 @@ internal sealed class ReplyBinder(string sourceId, ReplyNaming naming, RenderLim
     private readonly Dictionary<string, (Type, MethodInfo)> _paths = new(StringComparer.Ordinal);
 
     internal ModuleMethod<CompiledHandler> Bind(ModuleMethod<CompiledHandler> method,
-        IModuleActivator activator, Type? postType, ReplyRenderer renderer) {
+        IModuleActivator activator, Type? postType, ReplyRenderer renderer,
+        bool command = false, string? entry = null) {
         var type = method.DeclaringType;
         var info = method.Method;
-        var call = ModuleMethodInvoker.CompileHandler(sourceId, type, info, postType);
+        var call = ModuleMethodInvoker.CompileHandler(sourceId, type, info, postType, command, entry);
         var key = (type, info);
         if (!_definitions.TryGetValue(key, out var definition)) {
             var attribute = info.GetCustomAttribute<ReplyTextAttribute>();

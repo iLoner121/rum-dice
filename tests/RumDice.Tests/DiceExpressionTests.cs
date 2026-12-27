@@ -82,9 +82,24 @@ public sealed class DiceExpressionTests {
         Assert.Contains("[67, 7] = 7/50", PercentileCheck.Check("50", 1, sides => sides == 100 ? 67 : 1));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("60")]
+    [InlineData("60 0/1 extra")]
+    [InlineData("-1 0/1")]
+    [InlineData("+1 0/1")]
+    [InlineData("６０ 0/1")]
+    [InlineData("60\0 0/1")]
+    [InlineData("101 0/1")]
+    [InlineData("2147483648 0/1")]
+    [InlineData("60 0/1/2")]
+    public void InvalidSanityArgumentsFailBeforeRolling(string input) {
+        Assert.Throws<FormatException>(() => PercentileCheck.Sanity(input, _ => throw new Exception()));
+    }
+
     [Fact]
     public void SanityRollOnlySamplesSelectedLossAndNeverPersists() {
-        Assert.Contains("损失 0，剩余 60", PercentileCheck.Sanity("60 0/1d6", _ => 40));
+        Assert.Contains("损失 0，剩余 60", PercentileCheck.Sanity("　0060\t 0/1d6\n", _ => 40));
         Assert.Contains("损失 4，剩余 56", PercentileCheck.Sanity("60 0/2d6", sides => sides == 100 ? 78 : 2));
         Assert.Contains("损失 12，剩余 0", PercentileCheck.Sanity("10 0/2d6", sides => {
             Assert.Equal(100, sides);

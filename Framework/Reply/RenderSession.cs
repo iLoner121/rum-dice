@@ -126,7 +126,7 @@ internal sealed class RenderSession(ReplyRenderer renderer, CallHistory history,
             var child = history.Enter(CallType.Inline, handler.HandlerId, new() {
                 [nameof(Call.InlineName)] = binding.Prefix,
                 [nameof(Context.InlineExpression)] = expression,
-                [nameof(Context.Match)] = owner?.Match
+                [nameof(Context.Match)] = owner?.Match?.ForInline()
             }, owner);
             ReplyData? result;
             try {

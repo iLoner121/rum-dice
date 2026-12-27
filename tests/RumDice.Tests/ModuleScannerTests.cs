@@ -89,10 +89,12 @@ namespace RumDice.Tests {
             var aliases = f.Bundle.MessageRuleTable.Where(r => r.Method.Name == nameof(EchoModule.Roll));
             Assert.Collection(aliases,
                 prefixed => {
+                    Assert.Equal(CommandForm.Marked, prefixed.CommandForm);
                     Assert.False(prefixed.WholeWord);
                     Assert.Equal<string>([".r", "。r", ".roll", "。roll"], prefixed.PatternTable);
                 },
                 bare => {
+                    Assert.Equal(CommandForm.Bare, bare.CommandForm);
                     Assert.True(bare.WholeWord);
                     Assert.Equal<string>(["r", "roll"], bare.PatternTable);
                 });

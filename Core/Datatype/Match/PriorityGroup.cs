@@ -47,7 +47,7 @@ internal sealed class PriorityGroup {
     }
 
     private static PrefixTree BuildTree(Dictionary<string, MessageRule> table) =>
-        new(table.Select(pair => new PrefixRule(pair.Key, pair.Value.WholeWord, pair.Value)),
+        new(table.Select(pair => new PrefixRule(pair.Key, pair.Value)),
             table.Comparer);
 
     private sealed class PatternRegistry {

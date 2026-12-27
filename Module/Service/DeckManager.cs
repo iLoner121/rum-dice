@@ -87,9 +87,8 @@ public sealed class DeckManager(DataCenter dataCenter, IRumLogger logger) {
 
     [CommandMatch("draw", AllowBare = true)]
     [ReplyText("抽牌结果：{result}", "result", "deck")]
-    public Reply DrawCard(Message message, Context context) {
-        int start = context.Match?.ArgumentStart ?? throw new InvalidOperationException("缺少抽牌命令命中位置");
-        string name = message.Text[start..].Trim();
+    public Reply DrawCard(CommandInput cmd) {
+        string name = cmd.Arguments.ToString();
         if (name.StartsWith('%'))
             name = name[1..];
         if (!_index.Cards.TryGetValue(name, out var cards))

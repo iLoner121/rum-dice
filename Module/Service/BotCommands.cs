@@ -20,8 +20,7 @@ public sealed class BotCommands {
     ];
 
     [CommandMatch("help", "帮助", RequireSeparator = true)]
-    public string Help(Message message, Context context) =>
-        Describe(message.Text[context.Match!.ArgumentStart!.Value..]);
+    public string Help(CommandInput cmd) => Describe(cmd.RawArguments.ToString());
 
     internal static string Describe(string input) {
         if (input.Length > 128) return "指令名过长，请发送 .help 查看列表。";
@@ -36,8 +35,8 @@ public sealed class BotCommands {
     }
 
     [CommandMatch("bot", RequireSeparator = true)]
-    public string Status(Message message, Context context) {
-        string args = message.Text[context.Match!.ArgumentStart!.Value..].Trim();
+    public string Status(CommandInput cmd) {
+        string args = cmd.Arguments.ToString();
         if (args.Equals("help", StringComparison.OrdinalIgnoreCase)) return Describe("");
         if (args.Length > 0 && !args.Equals("status", StringComparison.OrdinalIgnoreCase))
             return "当前仅支持 .bot 查看状态，发送 .help 查看指令。";

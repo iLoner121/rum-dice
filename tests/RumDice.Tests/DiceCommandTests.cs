@@ -29,6 +29,23 @@ public sealed class DiceCommandTests : IDisposable {
         await host.Services.GetRequiredService<MessageSender>().DrainOnceAsync(false);
     }
 
+    [Theory]
+    [InlineData("echoX", null)]
+    [InlineData(".echoX", "X")]
+    [InlineData("echo   echo Hi  ", "echo Hi  ")]
+    [InlineData("echo\t你好", "\t你好")]
+    [InlineData("echo A  B\n{player} ", "A  B\n{player} ")]
+    [InlineData("roll 2d6", null)]
+    [InlineData(".reply", null)]
+    [InlineData(".random", null)]
+    [InlineData(".helpful", null)]
+    public async Task CommandBoundariesAndLiteralTail(string input, string? expected) {
+        using var host = Start();
+        await Send(host, TestMessages.Direct(input));
+        if (expected is null) Assert.Empty(_qq.Sent);
+        else Assert.Equal(expected, Assert.Single(_qq.Sent).Text);
+    }
+
     [Fact]
     public async Task PublicCommandsUseSourceChatAndLiteralText() {
         using var host = Start();
@@ -44,7 +61,10 @@ public sealed class DiceCommandTests : IDisposable {
         foreach (var (input, expected) in new[] {
             (".r", "1d100 = ["), (".rd1", "d1 = [1] = 1"), (".rh d1", "d1 = [1] = 1"),
             (".ra侦查60", "侦查检定"), (".rb 60", "奖励骰"), (".rp 60", "惩罚骰"),
-            (".sc 50 0/1d6", "未保存"), (".ra", "技能值"), (".sc 60", "用法"),
+            (".sc 50 0/1d6", "未保存"), (".sc　60\t 0/1d6", "未保存"),
+            (".sc 60 0/1 extra", "用法"), (".sc 2147483648 0/1", "用法"),
+            (".help" + new string(' ', 128) + "r", "指令名过长"),
+            (".r 1d1 + 2 理由", "【理由】"), (".ra", "技能值"), (".sc 60", "用法"),
             (".r d0", "每枚"), (".r 1/0", "除数"), (".r 2147483647+1", "整数范围"),
             (".bot", "在线"), (".bot help", ".rh"), (".bot status", "在线"), (".bot off", "仅支持"),
             (".help", ".r 3d6+2"), ("。帮助 。RH", "私信"), (".help 未知", "没有找到")
