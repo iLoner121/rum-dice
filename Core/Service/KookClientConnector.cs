@@ -137,6 +137,7 @@ namespace RumDice.Core {
                 post = new Message(connection, message.Timestamp, message.Id.ToString("D"), sender, chain,
                     message.CleanContent ?? string.Empty, endpoint, address) {
                     RawText = raw ?? string.Empty,
+                    SenderDirectTarget = channel is IGuildChannel ? new Target(connection.Platform, connection.Id, "user", sender.Id) : null,
                     ReplyTo = (message as IUserMessage)?.Quote?.QuotedMessageId is Guid quoted && quoted != Guid.Empty
                         ? new Framework.MessageReference(quoted.ToString("D")) : null
                 };
@@ -173,6 +174,9 @@ namespace RumDice.Core {
                 _ => throw new ArgumentException("无效的 KOOK 发送目标")
             };
             if (channel == null) throw new InvalidOperationException("KOOK 会话不存在或无访问权限");
+            if (target.EndpointType == "user" && (channel is not IDMChannel direct ||
+                direct.Recipient.Id.ToString(CultureInfo.InvariantCulture) != target.Address))
+                throw new InvalidDataException("KOOK 私信收件人不匹配");
             if (channel is IDMChannel dm && target.EndpointType == "dm-chat" &&
                 (!dm.ChatCode.ToString("D").Equals(target.Address, StringComparison.OrdinalIgnoreCase) ||
                  (reply.Link is { } origin && dm.Recipient.Id.ToString(CultureInfo.InvariantCulture) != origin.SenderId)))

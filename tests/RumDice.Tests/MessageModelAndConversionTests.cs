@@ -143,6 +143,7 @@ public sealed class MessageModelAndConversionTests {
         Assert.Equal(Source.ToString(), group.Id);
         Assert.Equal(ulong.MaxValue.ToString(), group.Sender.Id);
         Assert.Equal("nick", group.Sender.Name);
+        Assert.Equal(new Target(Platform.Kook, "kook2", "user", group.Sender.Id), group.SenderDirectTarget);
         Assert.Equal("clean", group.Text);
         Assert.Equal("raw", group.RawText);
         Assert.Equal(Instant, group.Timestamp);
