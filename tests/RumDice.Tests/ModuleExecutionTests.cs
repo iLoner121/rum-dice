@@ -12,6 +12,7 @@ public sealed class ModuleExecutionTests : IDisposable {
     private sealed class State {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<string> Calls { get; } = [];
         public List<CancellationToken> Tokens { get; } = [];
         public IOException Failure { get; } = new("module failure");
@@ -100,6 +101,7 @@ public sealed class ModuleExecutionTests : IDisposable {
         public async ValueTask DisposeAsync() {
             await Task.Yield();
             state.Calls.Add("disposed");
+            state.Disposed.TrySetResult();
         }
     }
 
@@ -292,8 +294,10 @@ public sealed class ModuleExecutionTests : IDisposable {
         Assert.Empty(_errors);
     }
 
-    [Fact]
-    public async Task InitializerWaitsForStartupListenerAndForwardsHostCancellation() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoppingStartupDoesNotCancelOrWaitForListener(bool stopHost) {
         using var cancellation = new CancellationTokenSource();
         var path = Path.Combine(_temp.Root, "AppSetting.json");
         File.WriteAllText(path, """{"ServerConfig":{"QQbot":false,"KOOKbot":false}}""");
@@ -309,16 +313,39 @@ public sealed class ModuleExecutionTests : IDisposable {
             var startup = initializer.StartAsync(cancellation.Token);
             await _state.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(startup.IsCompleted);
-            Assert.Equal(cancellation.Token, Assert.Single(_state.Tokens));
-            cancellation.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => startup);
-            Assert.Equal(["start", "disposed"], _state.Calls);
+            var listenerToken = Assert.Single(_state.Tokens);
+            Assert.False(listenerToken.CanBeCanceled);
+            if (stopHost)
+                await initializer.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+            else
+                cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => startup.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.False(_state.Disposed.Task.IsCompleted);
+            Assert.Equal(!stopHost, cancellation.IsCancellationRequested);
+            Assert.Equal(["start"], _state.Calls);
+            _state.Release.TrySetResult();
+            await _state.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(["start", "completed", "disposed"], _state.Calls);
         } finally {
             _state.Release.TrySetResult();
             await initializer.StopAsync(default);
             ThreadPool.SetMaxThreads(maxWorkers, maxIo);
             ThreadPool.SetMinThreads(minWorkers, minIo);
         }
+    }
+
+    [Fact]
+    public async Task TimerShutdownStopsFutureTicksWithoutCancellingActiveHandler() {
+        _manager.Load(Bundle);
+        var tick = _timer.RunDueAsync(DateTimeOffset.Now.AddMinutes(1)).AsTask();
+        await _state.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        _timer.Dispose();
+        Assert.False(tick.IsCompleted);
+        Assert.False(Assert.Single(_state.Tokens).CanBeCanceled);
+        _state.Release.TrySetResult();
+        await tick.WaitAsync(TimeSpan.FromSeconds(5));
+        await _timer.RunDueAsync(DateTimeOffset.Now.AddMinutes(2));
+        Assert.Equal(["tick", "completed", "disposed"], _state.Calls);
     }
 
     [Fact]

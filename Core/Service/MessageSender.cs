@@ -10,7 +10,10 @@ public sealed class MessageSender(
     IRumLogger logger) : IMessageSender, IDisposable {
     private readonly FrozenDictionary<string, IPlatformClient> _clientTable = BuildClientTable(platformClients);
     private readonly ConcurrentQueue<Reply> _replyQueue = new();
-    private readonly object _timerLock = new();
+    private readonly Lock _gate = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task? _stopping;
+    private bool _inFlight;
     private Timer? _sendTimer;
     private CancellationTokenSource? _timerCancellation;
     private int _isSending;
@@ -33,7 +36,10 @@ public sealed class MessageSender(
     public ValueTask SendMessageAsync(Reply reply, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
         Validate(reply);
-        _replyQueue.Enqueue(reply);
+        lock (_gate) {
+            ThrowIfStopped();
+            _replyQueue.Enqueue(reply);
+        }
         return ValueTask.CompletedTask;
     }
 
@@ -44,9 +50,12 @@ public sealed class MessageSender(
         foreach (var reply in replyList)
             Validate(reply);
 
-        cancellationToken.ThrowIfCancellationRequested();
-        foreach (var reply in replyList)
-            _replyQueue.Enqueue(reply);
+        lock (_gate) {
+            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfStopped();
+            foreach (var reply in replyList)
+                _replyQueue.Enqueue(reply);
+        }
         return ValueTask.CompletedTask;
     }
 
@@ -58,7 +67,8 @@ public sealed class MessageSender(
 
     /// <summary>启动定时发送，按配置间隔检查队列。</summary>
     public void Start() {
-        lock (_timerLock) {
+        lock (_gate) {
+            ThrowIfStopped();
             if (_sendTimer is not null)
                 return;
 
@@ -71,7 +81,7 @@ public sealed class MessageSender(
     /// <summary>停止定时发送，取消当前轮次的等待。</summary>
     public void Stop() {
         CancellationTokenSource? cancellation;
-        lock (_timerLock) {
+        lock (_gate) {
             _sendTimer?.Dispose();
             _sendTimer = null;
             cancellation = _timerCancellation;
@@ -81,13 +91,37 @@ public sealed class MessageSender(
         cancellation?.Dispose();
     }
 
-    public void Dispose() => Stop();
+    private void ThrowIfStopped() {
+        if (_shutdown.IsCancellationRequested)
+            throw new OperationCanceledException("发信已停止");
+    }
+
+    internal Task ShutdownAsync() {
+        lock (_gate) {
+            if (_stopping != null)
+                return _stopping;
+            _sendTimer?.Dispose();
+            _sendTimer = null;
+            _timerCancellation?.Dispose();
+            _timerCancellation = null;
+            int queued = _replyQueue.Count;
+            _replyQueue.Clear();
+            _stopping = _shutdown.CancelAsync();
+            logger.Info("MessageSender", $"停止发信，待发 {queued}，发送中结果未知 {(_inFlight ? 1 : 0)}");
+            return _stopping;
+        }
+    }
+
+    public void Dispose() {
+        _ = ShutdownAsync();
+        _shutdown.Dispose();
+    }
 
     // 捕获后台发送异常，正常停机时忽略取消。
     private async Task DrainFromTimerAsync(CancellationToken token) {
         try {
             await DrainOnceAsync(cancellationToken: token);
-        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+        } catch (OperationCanceledException) when (token.IsCancellationRequested || _shutdown.IsCancellationRequested) {
             // 定时器已停止。
         } catch (Exception ex) {
             logger.Error(ex, "处理发信队列失败");
@@ -100,6 +134,14 @@ public sealed class MessageSender(
             return;
 
         try {
+            CancellationToken shutdown;
+            lock (_gate) {
+                if (_stopping != null || _replyQueue.IsEmpty)
+                    return;
+                shutdown = _shutdown.Token;
+            }
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown);
+            cancellationToken = linked.Token;
             var config = env.Setting.UserConfig;
             while (!_replyQueue.IsEmpty) {
                 if (applyDelay) {
@@ -111,9 +153,14 @@ public sealed class MessageSender(
                 }
 
                 // 等待期间若停止，保留尚未交给平台的包。
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!_replyQueue.TryDequeue(out var reply))
-                    break;
+                Reply? reply;
+                lock (_gate) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfStopped();
+                    if (!_replyQueue.TryDequeue(out reply))
+                        break;
+                    _inFlight = true;
+                }
                 var target = reply.Target!;
                 try {
                     if (!_clientTable.TryGetValue(target.ConnectionId, out var client) ||
@@ -121,11 +168,15 @@ public sealed class MessageSender(
                         logger.Warn("MessageSender", $"连接 {target.ConnectionId} 未注册、平台不匹配或未启用，跳过发送");
                         continue;
                     }
+                    cancellationToken.ThrowIfCancellationRequested();
                     await client.SendAsync(reply, cancellationToken);
                 } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                     throw;
                 } catch (Exception ex) {
                     logger.Error(ex, $"向连接 {target.ConnectionId} 发送失败");
+                } finally {
+                    lock (_gate)
+                        _inFlight = false;
                 }
             }
         } finally {

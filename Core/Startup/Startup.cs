@@ -71,7 +71,7 @@ public class Startup {
                 // RunAsync owns disposal, including console lifetime registrations.
                 var host = BuildHost(config, applicationDirectory);
                 var initializer = host.Services.GetServices<IHostedService>().OfType<Initializer>().Single();
-                await host.RunAsync();
+                await RunUntilStoppedAsync(host);
                 if (initializer.AllPlatformsFailed) {
                     error.WriteLine("All enabled platforms failed. Check platform diagnostics.");
                     return 1;
@@ -82,6 +82,15 @@ public class Startup {
         } catch (Exception) {
             error.WriteLine($"{mode}: {config.ConfigPath}: Host startup failed. Check the configured directories, platform endpoints and credentials.");
             return 1;
+        }
+    }
+
+    internal static async Task RunUntilStoppedAsync(IHost host) {
+        var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        try {
+            await host.RunAsync();
+        } catch (OperationCanceledException) when (stopping.IsCancellationRequested) {
+            // 启动尚未完成时收到退出信号，宿主会从 StartAsync 传播取消。
         }
     }
 
@@ -97,7 +106,11 @@ public class Startup {
                 result = "timeout";
             } finally {
                 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await session.StopAsync(stop.Token);
+                try {
+                    await session.StopAsync(stop.Token);
+                } catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+                    result = "timeout";
+                }
             }
             return (session.ConnectionId, result);
         });

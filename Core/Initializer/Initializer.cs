@@ -16,10 +16,31 @@ public class Initializer(
     IRumTimer rumTimer,
     IHostApplicationLifetime lifetime) : IHostedService {
     private readonly PlatformSession[] _sessions = platformClients.OfType<PlatformSession>().Where(c => c.IsEnabled).ToArray();
+    private readonly Lock _gate = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task? _stopping;
+    private Task? _watch;
+    private bool _started;
     internal bool AllPlatformsFailed { get; private set; }
 
     /// <summary>加载本地数据，完成模块初始化后再启动平台客户端。</summary>
     public async Task StartAsync(CancellationToken token) {
+        lock (_gate) {
+            if (_started || _stopping != null)
+                throw new InvalidOperationException("宿主已经启动或停止");
+            _started = true;
+        }
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
+        try {
+            await InitializeAsync(startup.Token);
+        } catch {
+            await StopAsync(default);
+            throw;
+        }
+    }
+
+    private async Task InitializeAsync(CancellationToken token) {
+        token.ThrowIfCancellationRequested();
         var settings = env.Setting;
         logger.Info("Initializer", "启动开始");
 
@@ -37,7 +58,9 @@ public class Initializer(
         ThreadPool.SetMaxThreads(maxThreads, maxThreads);
 
         // 等启动监听器完成后，定时任务才能使用初始化结果。
-        await eventManager.HandleEvent(EventType.Start, cancellationToken: token);
+        // 停机只中断宿主的等待，不把停机令牌传给启动监听器。
+        await Task.Run(() => eventManager.HandleEvent(EventType.Start).AsTask(), token).WaitAsync(token);
+        token.ThrowIfCancellationRequested();
         await rumTimer.StartTimer();
 
         logger.Info("Initializer", "初始化已完成，3秒后开始启动服务");
@@ -52,27 +75,55 @@ public class Initializer(
         }
         await Task.WhenAll(tasks);
         // 启动监听器可主动发送，等平台启动后再发送。
+        token.ThrowIfCancellationRequested();
         messageSender.Start();
         if (_sessions.Length > 0 && _sessions.Length == platformClients.Count(c => c.IsEnabled))
-            _ = WatchPlatformsAsync();
+            _watch = WatchPlatformsAsync();
     }
 
     private async Task WatchPlatformsAsync() {
         try {
-            await Task.WhenAll(_sessions.Select(s => s.Failure)).WaitAsync(lifetime.ApplicationStopping);
+            await Task.WhenAll(_sessions.Select(s => s.Failure)).WaitAsync(_shutdown.Token);
+            if (_shutdown.IsCancellationRequested || lifetime.ApplicationStopping.IsCancellationRequested)
+                return;
             AllPlatformsFailed = true;
             lifetime.StopApplication();
-        } catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) {
+        } catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) {
             // 主机正常关闭。
         }
     }
 
-    /// <summary>停止收发队列的定时处理。</summary>
-    public async Task StopAsync(CancellationToken token) {
-        var stopping = _sessions.Select(client => client.StopAsync(token)).ToArray();
-        postReceiver.Stop();
-        messageSender.Stop();
-        await Task.WhenAll(stopping);
-        logger.Info("Initializer", "服务已关闭");
+    // 不排空队列，不等待业务。截止时间只约束基础设施清理。
+    public Task StopAsync(CancellationToken token) {
+        lock (_gate)
+            return _stopping ??= ShutdownAsync(token);
+    }
+
+    private async Task ShutdownAsync(CancellationToken token) {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var sending = messageSender.ShutdownAsync();
+        postReceiver.Dispose();
+        (rumTimer as IDisposable)?.Dispose();
+        Task[] cleanup = [
+            sending, _shutdown.CancelAsync(), _watch ?? Task.CompletedTask,
+            .. _sessions.Select(client => client.StopAsync(default))
+        ];
+        var completed = Task.WhenAll(cleanup);
+        try {
+            await completed.WaitAsync(deadline.Token);
+            logger.Info("Initializer", "服务已关闭");
+        } catch (OperationCanceledException) when (deadline.IsCancellationRequested) {
+            logger.Warn("Initializer", $"停止等待已结束，未完成清理 {cleanup.Count(t => !t.IsCompleted)}");
+            _ = ObserveLateCleanupAsync(completed);
+        }
+    }
+
+    private async Task ObserveLateCleanupAsync(Task cleanup) {
+        try {
+            await cleanup;
+        } catch (Exception ex) {
+            logger.Warn("Initializer", $"延迟清理异常 {ex.GetType().Name}");
+        }
     }
 }

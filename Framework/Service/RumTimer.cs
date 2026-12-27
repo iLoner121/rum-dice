@@ -9,10 +9,10 @@ public sealed class RumTimer(
     RenderLimits limits,
     ReplyRenderer renderer) : IRumTimer, IDisposable {
     private readonly object _syncLock = new();
+    private volatile bool _closed;
     private IReadOnlyList<TimerItem> _scheduleTable = Array.Empty<TimerItem>();
     private readonly List<TimerItem> _actionTable = [];
     private Timer? _timer;
-    private CancellationTokenSource? _timerCancellation;
 
     /// <summary>准备模块定时任务，保留未重载来源的触发记录。</summary>
     public IReadOnlyList<TimerItem> PrepareSchedules(IReadOnlyList<TimerRule> ruleTable) {
@@ -79,28 +79,27 @@ public sealed class RumTimer(
     private void AddAction(Action action, bool isClock, string? clock, long interval, int count) {
         ArgumentNullException.ThrowIfNull(action);
         var item = CreateItem(null, action, isClock, clock, interval, count);
-        lock (_syncLock)
+        lock (_syncLock) {
+            ObjectDisposedException.ThrowIf(_closed, this);
             _actionTable.Add(item);
+        }
     }
 
     /// <summary>启动定时检查，重复调用不会创建新定时器。</summary>
     public ValueTask StartTimer() {
         lock (_syncLock) {
+            ObjectDisposedException.ThrowIf(_closed, this);
             if (_timer is not null)
                 return ValueTask.CompletedTask;
-            _timerCancellation = new CancellationTokenSource();
-            var token = _timerCancellation.Token;
-            _timer = new Timer(state => _ = RunDueFromTimerAsync(DateTimeOffset.Now, token), null, 10000, 1000);
+            _timer = new Timer(state => _ = RunDueFromTimerAsync(DateTimeOffset.Now), null, 10000, 1000);
         }
         return ValueTask.CompletedTask;
     }
 
-    // 记录后台调度异常，正常停机时忽略取消。
-    private async Task RunDueFromTimerAsync(DateTimeOffset now, CancellationToken token) {
+    // 关闭轮询时让已开始的回调自行结束。
+    private async Task RunDueFromTimerAsync(DateTimeOffset now) {
         try {
-            await RunDueAsync(now, token);
-        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
-            // 定时器已停止。
+            await RunDueAsync(now);
         } catch (Exception ex) {
             logger.Error(ex, "定时任务调度失败");
         }
@@ -116,6 +115,8 @@ public sealed class RumTimer(
         var clock = new TimeOnly(now.Hour, now.Minute, now.Second);
         List<TimerItem>? due = null;
         lock (_syncLock) {
+            if (_closed)
+                return;
             foreach (var item in _scheduleTable)
                 Check(item);
             foreach (var item in _actionTable)
@@ -127,6 +128,8 @@ public sealed class RumTimer(
         if (due is null)
             return;
         foreach (var item in due) {
+            if (_closed)
+                return;
             cancellationToken.ThrowIfCancellationRequested();
             try {
                 await InvokeItemAsync(item, now, cancellationToken);
@@ -169,16 +172,14 @@ public sealed class RumTimer(
             new() { [nameof(Context.Timer)] = timer }, token);
     }
 
-    /// <summary>停止定时检查并向执行中的任务发出取消请求。</summary>
     public void Dispose() {
-        CancellationTokenSource? cancellation;
         lock (_syncLock) {
+            if (_closed)
+                return;
+            _closed = true;
             _timer?.Dispose();
             _timer = null;
-            cancellation = _timerCancellation;
-            _timerCancellation = null;
         }
-        cancellation?.Cancel();
-        cancellation?.Dispose();
+        logger.Info("RumTimer", "停止定时调度");
     }
 }

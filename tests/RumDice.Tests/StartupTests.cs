@@ -224,6 +224,16 @@ public sealed class StartupTests {
     }
 
     [Fact]
+    public async Task ShutdownRequestedBeforeStartupIsANormalExit() {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Root, "AppSetting.json");
+        File.WriteAllText(path, OfflineConfig);
+        var host = Startup.BuildHost(LaunchConfiguration.Load(path, run: false), temp.Root);
+        host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+        await Startup.RunUntilStoppedAsync(host).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task FailedHostStartupDoesNotExposeConnectionDetails() {
         using var temp = new TemporaryDirectory();
         var path = Path.Combine(temp.Root, "AppSetting.json");
