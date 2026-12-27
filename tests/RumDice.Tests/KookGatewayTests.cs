@@ -54,6 +54,14 @@ public sealed class KookGatewayTests {
             // A channel outside the startup cache must be resolved, never silently skipped.
             await client.SendAsync(new Reply("uncached") { Target = new Target(Platform.Kook, "kook", "channel", "89") });
             Assert.Equal("89", gateway.Requests[2].GetProperty("target_id").ToString());
+            await client.SendAsync(new Reply("hidden") { Target = group.SenderDirectTarget });
+            Assert.Equal("42", gateway.Requests[3].GetProperty("target_id").ToString());
+            Assert.Equal("direct-message/create", gateway.LastSendEndpoint);
+            // The stub always resolves to user 42. A different recipient must never receive that DM.
+            var mismatch = new Target(Platform.Kook, "kook", "user", "43");
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await client.SendAsync(new Reply("private") { Target = mismatch }));
+            Assert.Equal(4, gateway.Requests.Count);
             await gateway.WithoutChatAsync();
             var recovered = await resolved.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(Gateway.Chat.ToString(), recovered.Target.Address);
@@ -86,6 +94,7 @@ public sealed class KookGatewayTests {
         internal static readonly Guid Chat = Guid.NewGuid();
         private readonly Guid _message = Guid.NewGuid();
         internal readonly List<JsonElement> Requests = [];
+        internal string? LastSendEndpoint;
         public event Func<byte[], int, int, Task>? BinaryMessage { add { } remove { } }
         public event Func<Exception, Task>? Closed { add { } remove { } }
         public event Func<string, Task>? TextMessage;
@@ -117,9 +126,13 @@ public sealed class KookGatewayTests {
         public Task<RestResponse> SendAsync(HttpMethod method, string endpoint, string json, CancellationToken token,
             string? reason, Headers? headers) {
             var path = endpoint.Split('?')[0];
-            if (path is "direct-message/create" or "message/create") Requests.Add(JsonSerializer.Deserialize<JsonElement>(json));
+            if (path is "direct-message/create" or "message/create") {
+                LastSendEndpoint = path;
+                Requests.Add(JsonSerializer.Deserialize<JsonElement>(json));
+            }
             object data = path switch {
                 "gateway/index" => new { url = "wss://dummy.invalid/?compress=0" },
+                "user/view" => new { id = "42", username = "A", identify_num = "1234", avatar = "", bot = false },
                 "user/me" => new { id = "100", username = "bot", identify_num = "1234", avatar = "", bot = true },
                 "guild/list" => new { items = new[] { new {
                     id = "77", name = "guild", topic = "", icon = "", region = "test", user_id = "42",

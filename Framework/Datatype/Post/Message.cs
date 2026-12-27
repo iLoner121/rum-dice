@@ -6,6 +6,8 @@ public sealed class Message : Post {
     public Sender Sender { get; }
     public ScopeChain ScopeChain { get; }
     public Target Target { get; }
+    /// <summary>仅在平台支持向当前发送者单独投递时提供。不可用时不得回退到公开会话。</summary>
+    public Target? SenderDirectTarget { get; internal init; }
     public string Text { get; }
     public string RawText {
         get => field ?? Text;

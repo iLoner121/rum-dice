@@ -407,7 +407,9 @@ public sealed class ArchitectureGuardTests {
 
         var manager = host.Services.GetRequiredService<ModuleManager>();
         Assert.Equal(["builtin"], manager.LoadedSourceTable);
-        Assert.Equal(2, host.Services.GetRequiredService<ScanStats>().ModuleCount);
+        Assert.Equal(4, host.Services.GetRequiredService<ScanStats>().ModuleCount);
+        Assert.NotNull(host.Services.GetRequiredService<DiceCommands>());
+        Assert.NotNull(host.Services.GetRequiredService<BotCommands>());
         Assert.NotNull(host.Services.GetRequiredService<DeckManager>());
         Assert.Empty(host.Services.GetServices<IReplyOverrideProvider>());
         Assert.NotNull(host.Services.GetRequiredService<Example>());
