@@ -211,12 +211,21 @@ public sealed class ArchitectureGuardTests {
     }
 
     [Fact]
-    public void PlatformDependenciesStayInsideCore() {
+    public void PlatformDependenciesStayInTheirOwnConnectors() {
+        // 通用层由 CheckPlatformIsolation 独立编译，另查组合根和两个连接器之间的引用。
         var root = FindCodeRoot();
-        var sdk = new Regex(@"\b(?:EleCho|Kook|QQBot)\s*\.|using\s+(?:Kook|QQBot)\s*;");
-        foreach (string layer in new[] { "Framework", "Module" })
-            Assert.Empty(EnumerateProductionSourceFiles(root, layer).Where(f => sdk.IsMatch(f.Content))
-                .Select(f => f.RelativePath));
+        var sdk = new Regex(@"\b(EleCho|Kook|QQBot)\s*\.|using\s+(Kook|QQBot)\s*;");
+        var files = new[] { "Core", "Framework", "Module", "Test" }
+            .SelectMany(layer => EnumerateProductionSourceFiles(root, layer))
+            .Append((RelativePath: "Program.cs", Content: File.ReadAllText(Path.Combine(root, "Program.cs"))));
+        foreach (var file in files) {
+            foreach (Match reference in sdk.Matches(file.Content)) {
+                var name = reference.Groups[1].Success ? reference.Groups[1].Value : reference.Groups[2].Value;
+                Assert.True((file.RelativePath, name) is ("Core/Service/QQClientConnector.cs", "QQBot")
+                    or ("Core/Service/KookClientConnector.cs", "Kook"), $"{file.RelativePath} → {name}");
+            }
+        }
+
         foreach (string path in new[] { "packages.lock.json", "packages.publish.lock.json", "tests/RumDice.Tests/packages.lock.json" }) {
             string contents = File.ReadAllText(Path.Combine(root, path));
             Assert.DoesNotContain("EleCho.GoCqHttpSdk", contents);
@@ -227,15 +236,8 @@ public sealed class ArchitectureGuardTests {
     }
 
     [Fact]
-    public void MessageContextDoesNotDependOnPlatformSdksOrLegacyTimeConversion() {
+    public void ProductionDoesNotUseLegacyTimeConversion() {
         string root = FindCodeRoot();
-        var platformSdk = new Regex(@"\b(EleCho|Kook|QQBot)\s*\.");
-        var context = EnumerateProductionSourceFiles(root, "Framework/Datatype/Context").ToList();
-        Assert.NotEmpty(context);
-        Assert.Empty(context
-            .Where(file => platformSdk.IsMatch(file.Content))
-            .Select(file => file.RelativePath));
-
         var production = new[] { "Core", "Framework", "Module", "Test" }
             .SelectMany(layer => EnumerateProductionSourceFiles(root, layer))
             .Append((RelativePath: "Program.cs", Content: File.ReadAllText(Path.Combine(root, "Program.cs"))));
@@ -420,6 +422,8 @@ public sealed class ArchitectureGuardTests {
 
     [Fact]
     public void FrameworkMessagesAndActionsDoNotExposeSdkTypes() {
+        Assert.DoesNotContain(typeof(Post).Assembly.GetTypes(), type =>
+            type.Name is "KookSend" or "AcceptGroupSend" or "IMsgTool");
         foreach (var type in new[] { typeof(Message), typeof(BotAction), typeof(Reply), typeof(Target), typeof(Connection), typeof(ReplyData), typeof(IReplyOverrideProvider) }) {
             var exposed = type.GetMethods()
                 .SelectMany(method => method.GetParameters()

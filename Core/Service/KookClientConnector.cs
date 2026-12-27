@@ -6,7 +6,7 @@ using Kook.WebSocket;
 using RumDice.Framework;
 
 namespace RumDice.Core {
-    internal sealed class KookClientConnector(RuntimeEnv env, IRumLogger logger) : PlatformSession(env, logger) {
+    internal sealed class KookClientConnector(RuntimeEnv env, IRumLogger logger) : PlatformSession(env, logger, ClassifyError) {
         private KookSocketClient? _client;
         private readonly Channel<(SocketMessage Message, IUser Author)> _missingChat =
             Channel.CreateBounded<(SocketMessage, IUser)>(256);
@@ -20,6 +20,18 @@ namespace RumDice.Core {
         };
         public override Platform Platform => Platform.Kook;
         public override bool IsEnabled => Settings.KOOKbot;
+
+        internal static (bool Fatal, string Description) ClassifyError(Exception? error) {
+            var cause = error?.GetBaseException();
+            bool fatal = cause is Kook.Net.HttpException {
+                HttpCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+            } || error?.Message is "Processing SelfUser failed" or "Processing Guilds failed";
+            return (fatal, cause switch {
+                Kook.Net.WebSocketClosedException socket => $"KOOK WebSocket {socket.CloseCode}",
+                Kook.Net.HttpException http => $"HTTP {(int)http.HttpCode} KOOK {http.KookCode}",
+                _ => DescribeCommon(cause)
+            });
+        }
 
         protected override async Task ConnectAsync(CancellationToken cancellationToken) {
             var token = Settings.KookTokenEnv.Length == 0 ? Settings.KookToken
@@ -37,7 +49,7 @@ namespace RumDice.Core {
             client.Disconnected += Disconnected;
             client.Log += log => {
                 if (!Shutdown.IsCancellationRequested && log.Exception is { } error)
-                    Logger.Warn(ConnectionId, $"SDK {Describe(error)}");
+                    Logger.Warn(ConnectionId, $"SDK {ClassifyError(error).Description}");
                 return Task.CompletedTask;
             };
             client.MessageReceived += (message, author, channel) => ReceiveAsync(message, author, channel);
@@ -73,7 +85,7 @@ namespace RumDice.Core {
                             throw new InvalidDataException();
                         Accept(message, author, dm);
                     } catch (Exception ex) when (!Shutdown.IsCancellationRequested) {
-                        Logger.Warn(ConnectionId, $"私信会话解析失败 {Describe(ex)}");
+                        Logger.Warn(ConnectionId, $"私信会话解析失败 {ClassifyError(ex).Description}");
                     }
                 }
             } catch (OperationCanceledException) when (Shutdown.IsCancellationRequested) { }
@@ -143,7 +155,7 @@ namespace RumDice.Core {
                 };
                 return true;
             } catch (Exception ex) {
-                logger.Warn("KOOK", $"KOOK 消息转换失败 {Describe(ex)}");
+                logger.Warn("KOOK", $"KOOK 消息转换失败 {ClassifyError(ex).Description}");
                 return false;
             }
         }
@@ -152,7 +164,7 @@ namespace RumDice.Core {
             if (reply.QuoteId is not { } quoteId)
                 return null;
             if (quoteId.Length != 36 || !Guid.TryParseExact(quoteId, "D", out var id) || id == Guid.Empty)
-                throw new ArgumentException("无效的 KOOK 引用消息标识", nameof(reply));
+                throw new SendRejectedException("无效的 KOOK 引用消息标识");
             return new Kook.MessageReference(id);
         }
 
@@ -161,6 +173,7 @@ namespace RumDice.Core {
             id.ToString(CultureInfo.InvariantCulture) == address;
 
         protected override async Task SendCoreAsync(Reply reply, string account, CancellationToken token) {
+            var quote = BuildQuote(reply);
             var client = _client!;
             var options = new RequestOptions { CancellationToken = token, Timeout = 10000, RetryMode = RetryMode.AlwaysFail };
             var target = reply.Target!;
@@ -171,17 +184,17 @@ namespace RumDice.Core {
                     client.GetDMChannel(code) as IDMChannel ?? await client.Rest.GetDMChannelAsync(code, options),
                 "user" when TryParseAddress(target.Address, out var userId) =>
                     await ResolveUserAsync(client, userId, options),
-                _ => throw new ArgumentException("无效的 KOOK 发送目标")
+                _ => throw new SendRejectedException("无效的 KOOK 发送目标")
             };
-            if (channel == null) throw new InvalidOperationException("KOOK 会话不存在或无访问权限");
+            if (channel == null) throw new SendRejectedException("KOOK 会话不存在或无访问权限");
             if (target.EndpointType == "user" && (channel is not IDMChannel direct ||
                 direct.Recipient.Id.ToString(CultureInfo.InvariantCulture) != target.Address))
-                throw new InvalidDataException("KOOK 私信收件人不匹配");
+                throw new SendRejectedException("KOOK 私信收件人不匹配");
             if (channel is IDMChannel dm && target.EndpointType == "dm-chat" &&
                 (!dm.ChatCode.ToString("D").Equals(target.Address, StringComparison.OrdinalIgnoreCase) ||
                  (reply.Link is { } origin && dm.Recipient.Id.ToString(CultureInfo.InvariantCulture) != origin.SenderId)))
-                throw new InvalidDataException("KOOK 会话不匹配");
-            var sent = await channel.SendTextAsync(Escape(reply.Text!), quote: BuildQuote(reply), options: options);
+                throw new SendRejectedException("KOOK 会话不匹配");
+            var sent = await channel.SendTextAsync(Escape(reply.Text!), quote: quote, options: options);
             if (sent.Id == Guid.Empty) throw new InvalidDataException("KOOK 未返回消息 ID");
         }
 

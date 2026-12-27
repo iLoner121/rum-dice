@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Text.Json;
 using Kook.Net.Rest;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using RumDice.Core;
 using RumDice.Core.Startup;
 using RumDice.Framework;
@@ -25,6 +27,12 @@ public sealed class KookGatewayTests {
         var client = new KookClientConnector(env, logger) {
             Config = new() { RestClientProvider = _ => gateway, WebSocketProvider = () => gateway }
         };
+        using var host = Startup.BuildHost(new LaunchConfiguration("fixture", env), temp.Root, services => {
+            services.RemoveAll<IPlatformClient>();
+            services.AddSingleton<IPlatformClient>(client);
+            services.AddSingleton(logger);
+        });
+        host.Services.GetRequiredService<ReplyTextStore>().Load();
         var received = new List<Post>();
         try {
             var resolved = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -49,8 +57,10 @@ public sealed class KookGatewayTests {
             var group = Assert.IsType<Message>(received[1]);
             Assert.Equal("channel", group.Target.EndpointType);
             Assert.Equal("88", group.Target.Address);
-            await client.SendAsync(new Reply("channel") { Target = group.Target });
+            await host.Services.GetRequiredService<PostReceiver>().DispatchAsync(group);
+            await host.Services.GetRequiredService<MessageSender>().DrainOnceAsync(false);
             Assert.Equal("88", gateway.Requests[1].GetProperty("target_id").ToString());
+            Assert.Equal("KOOK", gateway.Requests[1].GetProperty("content").GetString());
             // A channel outside the startup cache must be resolved, never silently skipped.
             await client.SendAsync(new Reply("uncached") { Target = new Target(Platform.Kook, "kook", "channel", "89") });
             Assert.Equal("89", gateway.Requests[2].GetProperty("target_id").ToString());
@@ -59,8 +69,16 @@ public sealed class KookGatewayTests {
             Assert.Equal("direct-message/create", gateway.LastSendEndpoint);
             // The stub always resolves to user 42. A different recipient must never receive that DM.
             var mismatch = new Target(Platform.Kook, "kook", "user", "43");
-            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-                await client.SendAsync(new Reply("private") { Target = mismatch }));
+            var recipient = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                client.SendAsync(new Reply("private") { Target = mismatch }).AsTask());
+            Assert.Contains("KOOK 私信收件人不匹配", recipient.Message);
+            var invalid = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                client.SendAsync(new Reply("text") { Target = group.Target, QuoteId = "secret" }).AsTask());
+            Assert.Contains("无效的 KOOK 引用消息标识", invalid.Message);
+            Assert.DoesNotContain("secret", invalid.Message);
+            var unsupported = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                client.SendAsync(new Reply("text") { Target = new Target(Platform.Kook, "kook", "group", "88") }).AsTask());
+            Assert.Contains("无效的 KOOK 发送目标", unsupported.Message);
             Assert.Equal(4, gateway.Requests.Count);
             await gateway.WithoutChatAsync();
             var recovered = await resolved.Task.WaitAsync(TimeSpan.FromSeconds(3));

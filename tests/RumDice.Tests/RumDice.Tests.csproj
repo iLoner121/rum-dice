@@ -13,4 +13,19 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../RumDice.csproj" />
   </ItemGroup>
+
+  <!-- 不引用产品程序集或平台 SDK，独立编译通用代码，连别名和嵌套类型一起检查。 -->
+  <Target Name="CheckPlatformIsolation" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <NeutralSource Include="../../Framework/**/*.cs;../../Module/**/*.cs;../../Core/**/*.cs;$(GeneratedGlobalUsingsFile)"
+                     Exclude="../../Core/Service/QQClientConnector.cs;../../Core/Service/KookClientConnector.cs;../../Core/Startup/Startup.cs" />
+      <NeutralReference Include="@(ReferencePath)"
+                        Condition="'%(ReferencePath.Filename)' != 'RumDice' and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(ReferencePath.Filename)', '^(Kook|QQBot|EleCho)(\.|$)'))" />
+      <FileWrites Include="$(IntermediateOutputPath)PlatformIsolation.dll" />
+    </ItemGroup>
+    <!-- 正常构建已报告源文件告警，这次只检查编译错误。 -->
+    <Csc WarningLevel="0" Sources="@(NeutralSource)" References="@(NeutralReference)" TargetType="Library"
+         OutputAssembly="$(IntermediateOutputPath)PlatformIsolation.dll" NoStandardLib="true"
+         LangVersion="$(LangVersion)" Nullable="$(Nullable)" DefineConstants="$(DefineConstants)" />
+  </Target>
 </Project>

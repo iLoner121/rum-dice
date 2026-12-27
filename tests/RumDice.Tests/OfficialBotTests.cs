@@ -96,8 +96,20 @@ public sealed class OfficialBotTests {
             var reply = new Reply("ok") { Target = group.Target }.Bind(group);
             await Assert.ThrowsAsync<ArgumentException>(() =>
                 qq.SendAsync(reply with { Target = direct.Target }).AsTask());
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 qq.SendAsync(new Reply("no origin") { Target = group.Target }).AsTask());
+            Assert.Contains("QQ 需要同会话的原始消息", missing.Message);
+            foreach (var id in new[] { group.Id, "another" }) {
+                var quote = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    qq.SendAsync(reply with { QuoteId = id }).AsTask());
+                Assert.Contains("QQ 无法引用指定消息", quote.Message);
+            }
+            var control = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                qq.SendAsync(reply with { Text = "<@secret>" }).AsTask());
+            Assert.Contains("QQ 文本含控制标记", control.Message);
+            Assert.DoesNotContain("secret", control.Message);
+            Assert.Equal(3, rest.Sent.Count);
+            // 拒绝的载荷不占用被动回复额度。
             for (int i = 0; i < 3; i++) await qq.SendAsync(reply);
             await Assert.ThrowsAsync<InvalidOperationException>(() => qq.SendAsync(reply).AsTask());
             Assert.Equal(6, rest.Sent.Count);

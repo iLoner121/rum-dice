@@ -4,7 +4,8 @@ using RumDice.Framework;
 namespace RumDice.Core;
 
 /// <summary>只管理宿主与单个 SDK 实例的生命周期。断线恢复完全由 SDK 驱动。</summary>
-internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger) : IPlatformClient {
+internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
+    Func<Exception?, (bool Fatal, string Description)> classifyError) : IPlatformClient {
     protected static readonly FrozenSet<string> Placeholders =
         new[] { "111", "xxx", "token", "your_token", "your-token", "replace-me" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _shutdown = new();
@@ -48,7 +49,7 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger) : IPl
             Logger.Info(ConnectionId, "Starting");
             await ConnectAsync(_shutdown.Token);
         } catch (Exception ex) when (!_shutdown.IsCancellationRequested) {
-            Fail(Describe(ex));
+            Fail(classifyError(ex).Description);
         } catch (Exception) when (_shutdown.IsCancellationRequested) { }
     }
 
@@ -82,14 +83,11 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger) : IPl
         lock (_gate) {
             _online = false;
             if (_shutdown.IsCancellationRequested) return Task.CompletedTask;
-            var cause = error?.GetBaseException();
-            if (cause is QQBot.Net.WebSocketClosedException { CloseCode: 4006 or 4014 }
-                or QQBot.Net.HttpException { HttpCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden }
-                or Kook.Net.HttpException { HttpCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden }
-                || error?.Message is "Processing SelfUser failed" or "Processing Guilds failed")
-                Fail(Describe(cause));
+            var (fatal, description) = classifyError(error);
+            if (fatal)
+                Fail(description);
             else
-                Logger.Warn(ConnectionId, $"Recovering {Describe(cause)}");
+                Logger.Warn(ConnectionId, $"Recovering {description}");
         }
         return Task.CompletedTask;
     }
@@ -131,17 +129,17 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger) : IPl
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw new OperationCanceledException(cancellationToken);
         } catch (Exception ex) {
-            Logger.Warn(ConnectionId, $"发送失败 {Describe(ex)}");
+            var reason = ex is SendRejectedException ? ex.Message : classifyError(ex).Description;
+            Logger.Warn(ConnectionId, $"发送失败 {reason}");
             // SDK 异常可能包含请求体、令牌和消息全文，不传递原异常。
-            throw new InvalidOperationException($"平台发信失败 {Describe(ex)}");
+            throw new InvalidOperationException($"平台发信失败 {reason}");
         }
     }
 
-    protected static string Describe(Exception? error) => error switch {
-        QQBot.Net.WebSocketClosedException socket => $"QQ WebSocket {socket.CloseCode}",
-        Kook.Net.WebSocketClosedException socket => $"KOOK WebSocket {socket.CloseCode}",
-        QQBot.Net.HttpException qq => $"HTTP {(int)qq.HttpCode} QQ {qq.ErrorCode} {qq.QQBotCode}",
-        Kook.Net.HttpException kook => $"HTTP {(int)kook.HttpCode} KOOK {kook.KookCode}",
+    // 仅用于连接器自己的固定拒绝原因，不得携带请求值或 SDK 异常文本。
+    protected sealed class SendRejectedException(string reason) : Exception(reason);
+
+    protected static string DescribeCommon(Exception? error) => error switch {
         OperationCanceledException or TimeoutException => "超时或取消，结果未知",
         _ => error?.GetType().Name ?? "Disconnected"
     };
@@ -160,7 +158,7 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger) : IPl
             await CloseAsync().WaitAsync(token);
             Logger.Info(ConnectionId, "Stopped");
         } catch (Exception ex) {
-            Logger.Warn(ConnectionId, $"停止平台时发生异常 {Describe(ex)}");
+            Logger.Warn(ConnectionId, $"停止平台时发生异常 {classifyError(ex).Description}");
         }
     }
 }

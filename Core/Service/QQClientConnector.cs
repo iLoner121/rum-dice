@@ -5,12 +5,25 @@ using RumDice.Framework;
 
 namespace RumDice.Core;
 
-internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : PlatformSession(env, logger) {
+internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : PlatformSession(env, logger, ClassifyError) {
     private QQBotSocketClient? _client;
     private readonly ConditionalWeakTable<ReplyLink, PassiveReply> _sources = new();
     internal QQBotSocketConfig Config { get; init; } = new();
     public override Platform Platform => Platform.QQ;
     public override bool IsEnabled => Settings.QQbot;
+
+    internal static (bool Fatal, string Description) ClassifyError(Exception? error) {
+        var cause = error?.GetBaseException();
+        bool fatal = cause is QQBot.Net.WebSocketClosedException { CloseCode: 4006 or 4014 } or
+            QQBot.Net.HttpException {
+                HttpCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+            } || error?.Message is "Processing SelfUser failed" or "Processing Guilds failed";
+        return (fatal, cause switch {
+            QQBot.Net.WebSocketClosedException socket => $"QQ WebSocket {socket.CloseCode}",
+            QQBot.Net.HttpException http => $"HTTP {(int)http.HttpCode} QQ {http.ErrorCode} {http.QQBotCode}",
+            _ => DescribeCommon(cause)
+        });
+    }
 
     protected override async Task ConnectAsync(CancellationToken token) {
         var secret = Environment.GetEnvironmentVariable(Settings.QQAppSecretEnv);
@@ -27,7 +40,7 @@ internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : Pla
         client.Disconnected += Disconnected;
         client.Log += log => {
             if (!Shutdown.IsCancellationRequested && log.Exception is { } error)
-                Logger.Warn(ConnectionId, $"SDK {Describe(error)}");
+                Logger.Warn(ConnectionId, $"SDK {ClassifyError(error).Description}");
             return Task.CompletedTask;
         };
         client.MessageReceived += ReceiveAsync;
@@ -58,9 +71,9 @@ internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : Pla
     protected override async Task SendCoreAsync(Reply reply, string account, CancellationToken token) {
         if (reply.Link is not { } origin || reply.Target != origin.Target ||
             origin.AccountId != account || !_sources.TryGetValue(origin, out var passive))
-            throw new InvalidOperationException("QQ 需要同会话的原始消息");
+            throw new SendRejectedException("QQ 需要同会话的原始消息");
         if (reply.Text!.Contains("<@", StringComparison.Ordinal) || reply.Text.Contains("<qqbot-", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("QQ 文本含控制标记");
+            throw new SendRejectedException("QQ 文本含控制标记");
         await passive.SendAsync(reply, token);
     }
 
@@ -68,13 +81,15 @@ internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : Pla
         private readonly SemaphoreSlim _gate = new(1, 1);
 
         internal async Task SendAsync(Reply reply, CancellationToken token) {
+            if (reply.QuoteId != null && (reply.QuoteId != source.Id || source.ReplyReference == null))
+                throw new SendRejectedException("QQ 无法引用指定消息");
             await _gate.WaitAsync(token);
             try {
                 if (source.Timestamp <= DateTimeOffset.UtcNow.AddHours(-1) || remaining <= 0)
-                    throw new InvalidOperationException("QQ 被动回复已过期或额度不足");
+                    throw new SendRejectedException("QQ 被动回复已过期或额度不足");
                 remaining--;
                 var sent = await source.Channel.SendMessageAsync(reply.Text, passiveSource: source,
-                    messageReference: reply.QuoteId == source.Id ? source.ReplyReference : null,
+                    messageReference: reply.QuoteId == null ? null : source.ReplyReference,
                     options: new QQBot.RequestOptions {
                         RetryMode = QQBot.RetryMode.AlwaysFail, CancellationToken = token, Timeout = 10000
                     });
