@@ -14,9 +14,10 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
     private readonly Lock _gate = new();
     private readonly HashSet<(Target, string, string, string?)> _seen = [];
     private readonly Queue<((Target, string, string, string?) Key, long Time)> _recent = new();
-    protected CancellationToken Shutdown => _shutdown.Token;
+    protected CancellationToken Shutdown { get; private set; }
     private Action<Post>? _receive;
     private Task? _startup;
+    private Task? _stopping;
     private string? _account;
     private bool _online;
 
@@ -36,18 +37,20 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
         lock (_gate) {
             if (_startup != null || _shutdown.IsCancellationRequested)
                 throw new InvalidOperationException("平台已启动或关闭");
+            Shutdown = _shutdown.Token;
             _receive = onReceived;
-            _startup = StartClientAsync();
+            _startup = StartClientAsync(cancellationToken);
         }
         return ValueTask.CompletedTask;
     }
 
-    private async Task StartClientAsync() {
+    private async Task StartClientAsync(CancellationToken startupToken) {
         await Task.Yield();
+        using var registration = startupToken.Register(() => _ = StopAsync(default));
         try {
-            _shutdown.Token.ThrowIfCancellationRequested();
+            Shutdown.ThrowIfCancellationRequested();
             Logger.Info(ConnectionId, "Starting");
-            await ConnectAsync(_shutdown.Token);
+            await ConnectAsync(Shutdown);
         } catch (Exception ex) when (!_shutdown.IsCancellationRequested) {
             Fail(classifyError(ex).Description);
         } catch (Exception) when (_shutdown.IsCancellationRequested) { }
@@ -122,7 +125,7 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
         if (reply.Target?.Platform != Platform || reply.Target.ConnectionId != ConnectionId || reply.Text == null ||
             (reply.Link is { } origin && (origin.AccountId != account || origin.Target != reply.Target)))
             throw new ArgumentException("无效的回复目标或内容");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Shutdown);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         try {
             await SendCoreAsync(reply, account, deadline.Token).WaitAsync(deadline.Token);
@@ -144,21 +147,42 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
         _ => error?.GetType().Name ?? "Disconnected"
     };
 
-    internal async Task StopAsync(CancellationToken token) {
+    // 调用者取消的只是等待。即使启动稍后才返回，也由同一任务完成关闭。
+    internal Task StopAsync(CancellationToken token) {
+        Task stopping;
         lock (_gate) {
-            if (_shutdown.IsCancellationRequested) return;
-            _online = false;
-            _receive = null;
-            _seen.Clear();
-            _recent.Clear();
+            if (_stopping == null) {
+                _online = false;
+                _receive = null;
+                _seen.Clear();
+                _recent.Clear();
+                _stopping = ShutdownAsync(_shutdown.CancelAsync());
+            }
+            stopping = _stopping;
         }
-        await _shutdown.CancelAsync();
+        return stopping.WaitAsync(token);
+    }
+
+    private async Task ShutdownAsync(Task cancellation) {
+        await Task.Yield();
         try {
-            if (_startup != null) await _startup.WaitAsync(token);
-            await CloseAsync().WaitAsync(token);
+            await cancellation;
+        } catch (Exception ex) {
+            Logger.Warn(ConnectionId, $"取消平台请求失败 {classifyError(ex).Description}");
+        }
+        try {
+            if (_startup != null)
+                await _startup;
+        } catch (Exception ex) {
+            Logger.Warn(ConnectionId, $"平台启动任务退出异常 {classifyError(ex).Description}");
+        }
+        try {
+            await CloseAsync();
             Logger.Info(ConnectionId, "Stopped");
         } catch (Exception ex) {
             Logger.Warn(ConnectionId, $"停止平台时发生异常 {classifyError(ex).Description}");
+        } finally {
+            _shutdown.Dispose();
         }
     }
 }
