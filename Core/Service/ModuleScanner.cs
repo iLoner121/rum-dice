@@ -92,10 +92,11 @@ public static class ModuleScanner {
                 switch (attribute) {
                     case CommandMatchAttribute command:
                         Add(MessageMatchType.Prefix, ExpandCommands(command.PatternTable),
-                            command.CaseSensitive, command.RequireSeparator);
+                            command.CaseSensitive, command.RequireSeparator, form: CommandForm.Marked);
                         // 无前缀命令要求完整词匹配，避免误触发。
                         if (command.AllowBare)
-                            Add(MessageMatchType.Prefix, [.. command.PatternTable], command.CaseSensitive, true);
+                            Add(MessageMatchType.Prefix, [.. command.PatternTable], command.CaseSensitive, true,
+                                form: CommandForm.Bare);
                         break;
                     case ExactMatchAttribute exact:
                         Add(MessageMatchType.Exact, [.. exact.PatternTable], exact.CaseSensitive);
@@ -129,9 +130,9 @@ public static class ModuleScanner {
             }
 
             void Add(MessageMatchType matchType, ImmutableArray<string> patterns, bool sensitive,
-                bool wholeWord = false, int timeout = 200) =>
+                bool wholeWord = false, int timeout = 200, CommandForm form = CommandForm.None) =>
                 _messageTable.Add(new MessageRule(sourceId, type, method, DIModuleActivator.Default,
-                    priority, scope, matchType, patterns, sensitive, wholeWord, timeout));
+                    priority, scope, matchType, patterns, sensitive, wholeWord, timeout) { CommandForm = form });
         }
     }
 }

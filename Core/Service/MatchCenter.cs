@@ -44,21 +44,25 @@ public sealed class MatchCenter(IRumLogger logger) {
             ScopeType.Group or ScopeType.Channel => static rule => (rule.Scope & ChatScope.Group) != 0,
             _ => null
         };
-        if (filter is null || !TryMatchMessage(message.Text, out var result, filter))
+        if (filter is null || !TryMatchMessage(message.Text, out var result, out var command, filter))
             return ValueTask.CompletedTask;
 
-        int? start = result.Rule.Type == MessageMatchType.Prefix
-            ? message.Text.Length - message.Text.AsSpan().TrimStart().Length + result.MatchedText.Length : null;
-        var match = new CommandMatchInfo(result.MatchedText, start);
+        var match = new MessageMatchInfo(result.MatchedText, command);
         history ??= executor.CreateHistory(DispatchType.Message);
         return executor.InvokeAsync(result.Rule.Handler, message, history, CallType.MessageMatch,
             new() { [nameof(Context.Match)] = match }, token);
     }
 
     /// <summary>按优先级查找首条通过过滤的规则，保留命中的原文。</summary>
-    public bool TryMatchMessage(string? message, out MatchResult result, Func<MessageRule, bool>? filter = null) {
+    public bool TryMatchMessage(string? message, out MatchResult result, Func<MessageRule, bool>? filter = null) =>
+        TryMatchMessage(message, out result, out _, filter);
+
+    private bool TryMatchMessage(string? message, out MatchResult result, out CommandHit? command,
+        Func<MessageRule, bool>? filter) {
         var index = Volatile.Read(ref _index);
-        var text = message.AsSpan().Trim();
+        var left = message.AsSpan().TrimStart();
+        var text = left.TrimEnd();
+        command = null;
         result = default;
         if (text.IsEmpty)
             return false;
@@ -74,6 +78,10 @@ public sealed class MatchCenter(IRumLogger logger) {
 
             if (PrefixTree.Match(group.PrefixTree, group.PrefixIgnoreCaseTree, text, filter) is { } prefix) {
                 result = new(prefix.Rule, text[..prefix.Prefix.Length].ToString());
+                if (prefix.Alias is { } alias) {
+                    int end = message!.Length - left.Length + prefix.Prefix.Length;
+                    command = new(alias, prefix.Rule.CommandForm == CommandForm.Marked ? prefix.Prefix[0] : null, end);
+                }
                 return true;
             }
 

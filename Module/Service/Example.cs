@@ -6,10 +6,8 @@ namespace RumDice.Module {
     public class Example {
         [CommandMatch("echo", AllowBare = true)]
         [ReplyText("{text}", "text")]
-        public ReplyData TestEcho(Message message, Context context) {
-            int start = context.Match?.ArgumentStart ?? throw new InvalidOperationException("缺少命令命中位置");
-            return ReplyData.From(("text", message.Text[start..].TrimStart(' ')));
-        }
+        public ReplyData TestEcho(CommandInput cmd) =>
+            ReplyData.From(("text", cmd.RawArguments.Span.TrimStart(' ').ToString()));
 
         [Inline("player")]
         public string Player(Message message) => message.Sender.Name;

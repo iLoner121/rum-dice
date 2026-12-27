@@ -8,9 +8,9 @@ namespace RumDice.Framework;
 internal static class ModuleMethodInvoker {
     /// <summary>消息、监听和定时方法统一返回动作列表。只有消息来源提供文本发送目标。</summary>
     internal static CompiledHandler CompileHandler(string sourceId, Type declaringType, MethodInfo method,
-        Type? argumentType) =>
+        Type? argumentType, bool command = false, string? entry = null) =>
         Compile<CompiledHandler>(sourceId, declaringType, method, argumentType,
-            call => AdaptActions(call, argumentType == typeof(Message)));
+            call => AdaptActions(call, argumentType == typeof(Message)), command, entry);
 
     /// <summary>编译内置服务，统一返回模板替换文本。</summary>
     internal static CompiledInline CompileInline(string sourceId, Type declaringType, MethodInfo method) =>
@@ -18,7 +18,7 @@ internal static class ModuleMethodInvoker {
 
     // 按业务方法的签名生成直接调用和返回值转换。
     private static TDelegate Compile<TDelegate>(string sourceId, Type type, MethodInfo method, Type? argumentType,
-        Func<Expression, Expression?> adapt) where TDelegate : Delegate {
+        Func<Expression, Expression?> adapt, bool command = false, string? entry = null) where TDelegate : Delegate {
         InvalidOperationException Error(string reason) =>
             new($"{sourceId} / {type?.FullName ?? "<缺少模块类型>"}.{method?.Name ?? "<缺少处理方法>"}：{reason}");
 
@@ -43,11 +43,11 @@ internal static class ModuleMethodInvoker {
         var token = Expression.Parameter(typeof(CancellationToken), "token");
         var parameters = method.GetParameters();
         var arguments = new Expression[parameters.Length];
+        entry ??= inline ? "Inline" : argumentType?.Name ?? "Start/Timer";
         HashSet<Type> seen = [];
         for (int i = 0; i < parameters.Length; i++) {
             var declared = parameters[i].ParameterType;
             var category = typeof(Post).IsAssignableFrom(declared) ? typeof(Post) : declared;
-            string entry = inline ? "Inline" : argumentType?.Name ?? "Start/Timer";
             string location = $"{entry} 参数 {i + 1}";
             if (declared.IsByRef)
                 throw Error($"{location} 不支持 ref、out 或 in 参数");
@@ -55,10 +55,14 @@ internal static class ModuleMethodInvoker {
                 throw Error($"{location} 最多允许一个 {category.Name}");
             if (category == typeof(CancellationToken)) {
                 if (i != parameters.Length - 1)
-                    throw Error("CancellationToken 只能出现一次且必须位于末尾");
+                    throw Error($"{location} CancellationToken 只能出现一次且必须位于末尾");
                 arguments[i] = token;
             } else if (category == typeof(Context)) {
                 arguments[i] = context;
+            } else if (category == typeof(CommandInput)) {
+                if (!command)
+                    throw Error($"{location} 仅命令入口可声明 CommandInput");
+                arguments[i] = Expression.Call(typeof(CommandInput), nameof(CommandInput.RequireCommand), null, post, context);
             } else if (inline && category == typeof(string)) {
                 arguments[i] = text;
             } else if (category == typeof(Post) && (inline || argumentType != null && declared.IsAssignableFrom(argumentType))) {

@@ -8,7 +8,7 @@ public sealed class Context {
     internal Context(CallHistory history, CallHistory.Frame frame, Dictionary<string, object?>? extra) {
         History = history;
         _frame = frame;
-        Match = extra?.GetValueOrDefault(nameof(Match)) as CommandMatchInfo;
+        Match = extra?.GetValueOrDefault(nameof(Match)) as MessageMatchInfo;
         EventType = extra?.GetValueOrDefault(nameof(EventType)) as EventType?;
         Timer = extra?.GetValueOrDefault(nameof(Timer)) as TimerInfo;
         InlineExpression = extra?.GetValueOrDefault(nameof(InlineExpression)) as string;
@@ -20,7 +20,7 @@ public sealed class Context {
     public Call? Parent => _frame.Parent?.Entry;
     public bool IsTruncated => History.IsTruncated;
     public IReadOnlyList<Call> Calls => History.Snapshot(_frame);
-    public CommandMatchInfo? Match { get; }
+    public MessageMatchInfo? Match { get; }
     public EventType? EventType { get; }
     public TimerInfo? Timer { get; }
     public string? InlineExpression { get; }

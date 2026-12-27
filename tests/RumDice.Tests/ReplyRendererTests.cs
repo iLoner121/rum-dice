@@ -136,11 +136,17 @@ public sealed class ReplyRendererTests {
                 _ => ReplyData.From("屠龙宝刀")
             }
         };
-        f.Manager.Load(Probe.Rules("Reward"), probe);
+        var rules = Probe.Rules("Reward");
+        var command = rules.MessageRuleTable.Single() with { CommandForm = CommandForm.Bare, WholeWord = true };
+        f.Manager.Load(rules with { MessageRuleTable = [command] }, probe);
         await f.Dispatch(Request);
         Assert.Equal("name 从【每日奖励】获得了 宝箱里有屠龙宝刀！", Assert.Single(f.Sender.Sent).Text);
         Assert.Equal([null, "player", "deck", "draw:随机奖励", "draw:稀有奖励"], probe.Calls.Select(c => c.InlineExpression));
-        Assert.Equal(new CommandMatchInfo("Go", 4), probe.Calls.Last().Match);
+        Assert.Equal("go", probe.Calls[0].Match?.Command?.Alias);
+        Assert.All(probe.Calls.Skip(1), child => {
+            Assert.Equal("Go", child.Match?.MatchedText);
+            Assert.Null(child.Match?.Command);
+        });
         Assert.Equal(4, probe.Calls.Last().Parent!.Id);
         Assert.Empty(f.Diagnostics);
     }

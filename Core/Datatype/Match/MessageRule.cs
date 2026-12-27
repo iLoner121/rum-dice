@@ -10,6 +10,7 @@ public sealed record MessageRule {
     public int Priority { get; init; }
     public ChatScope Scope { get; init; }
     public MessageMatchType Type { get; init; }
+    public CommandForm CommandForm { get; init; }
     public ImmutableArray<string> PatternTable { get; init; }
     public bool CaseSensitive { get; init; }
     public bool WholeWord { get; init; }
@@ -28,6 +29,17 @@ public sealed record MessageRule {
         this.WholeWord = WholeWord;
         this.TimeoutMs = TimeoutMs;
         Handler = new ModuleMethod<CompiledHandler>(DeclaringType, Method, Activator);
+    }
+
+    internal void ValidateCommand(string sourceId) {
+        if (CommandForm == CommandForm.None) return;
+        if (Type != MessageMatchType.Prefix || !Enum.IsDefined(CommandForm))
+            throw new InvalidOperationException($"{sourceId} / {Handler}：命令必须使用有效的前缀形式");
+        if (CommandForm == CommandForm.Bare && !WholeWord)
+            throw new InvalidOperationException($"{sourceId} / {Handler}：裸命令必须要求词边界");
+        if (CommandForm == CommandForm.Marked && (PatternTable.IsDefaultOrEmpty ||
+            PatternTable.Any(p => string.IsNullOrEmpty(p) || p[0] is not ('.' or '。') || p.AsSpan(1).IsWhiteSpace())))
+            throw new InvalidOperationException($"{sourceId} / {Handler}：命令必须包含句点和有效别名");
     }
 
     // 修改方法声明时丢弃旧委托，注册时重新绑定。

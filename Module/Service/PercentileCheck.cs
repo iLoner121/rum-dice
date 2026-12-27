@@ -37,8 +37,9 @@ internal static class PercentileCheck {
     }
 
     internal static string Sanity(string input, Func<int, int> roll) {
-        string[] args = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (args.Length != 2 || !TryScore(args[0], out int sanity) || args[1].Split('/') is not [var pass, var fail])
+        string[] args = input.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+        if (args.Length != 2 || !args[0].All(char.IsAsciiDigit) || !TryScore(args[0], out int sanity) ||
+            args[1].Split('/') is not [var pass, var fail])
             throw new FormatException("用法 .sc 当前理智 成功损失/失败损失，例如 .sc 60 0/1d6");
         var success = ParseLoss(pass);
         var failure = ParseLoss(fail);

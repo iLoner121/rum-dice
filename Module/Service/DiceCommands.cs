@@ -6,10 +6,9 @@ namespace RumDice.Module;
 [RumModule]
 public sealed class DiceCommands {
     [CommandMatch("r", "roll", "rh", "ra", "rb", "rp", "sc")]
-    public List<Reply> Execute(Message message, Context context) {
-        var match = context.Match!;
-        string command = match.MatchedText[1..].ToLowerInvariant();
-        var tail = message.Text.AsSpan(match.ArgumentStart!.Value);
+    public List<Reply> Execute(Message message, CommandInput cmd) {
+        string command = cmd.Alias;
+        var tail = cmd.RawArguments.Span;
         // .r 接受紧跟的 d20 或数字，但不应把 .reply 等其他英文单词当成掷骰。
         if (!tail.IsEmpty && char.IsAsciiLetter(tail[0]) &&
             !(command is "r" or "roll" or "rh" && tail[0] is 'd' or 'D'))
@@ -19,7 +18,7 @@ public sealed class DiceCommands {
             return [new Reply("当前会话不支持转私信暗骰，请私聊我使用 .rh。")];
 
         try {
-            var args = tail.Trim();
+            var args = cmd.Arguments;
             if (args.Length > DiceExpression.MaxLength) throw new FormatException($"参数最多 {DiceExpression.MaxLength} 字符");
             string input = args.ToString();
             string result = command switch {
