@@ -4,7 +4,6 @@ using RumDice.Framework;
 namespace RumDice.Core;
 
 public class Initializer(
-    RuntimeEnv env,
     IEnumerable<ScanStats> scanStatsTable,
     ReplyTextStore replyTextStore,
     IEnumerable<IPlatformClient> platformClients,
@@ -41,7 +40,6 @@ public class Initializer(
 
     private async Task InitializeAsync(CancellationToken token) {
         token.ThrowIfCancellationRequested();
-        var settings = env.Setting;
         logger.Info("Initializer", "启动开始");
 
         foreach (var scanStats in scanStatsTable)
@@ -53,10 +51,6 @@ public class Initializer(
             logger.Warn("Initializer", $"启动扫描发现 {scanIssues.Count} 个异常 JSON 文件，已跳过并在日志中记录详情");
 
         postReceiver.Start();
-        ThreadPool.SetMinThreads(5, 5);
-        int maxThreads = settings.UserConfig.MaxThreadCount + 10;
-        ThreadPool.SetMaxThreads(maxThreads, maxThreads);
-
         // 等启动监听器完成后，定时任务才能使用初始化结果。
         // 停机只中断宿主的等待，不把停机令牌传给启动监听器。
         await Task.Run(() => eventManager.HandleEvent(EventType.Start).AsTask(), token).WaitAsync(token);
@@ -103,10 +97,10 @@ public class Initializer(
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         var sending = messageSender.ShutdownAsync();
-        postReceiver.Dispose();
+        var receiving = postReceiver.ShutdownAsync();
         (rumTimer as IDisposable)?.Dispose();
         Task[] cleanup = [
-            sending, _shutdown.CancelAsync(), _watch ?? Task.CompletedTask,
+            sending, receiving, _shutdown.CancelAsync(), _watch ?? Task.CompletedTask,
             .. _sessions.Select(client => client.StopAsync(default))
         ];
         var completed = Task.WhenAll(cleanup);

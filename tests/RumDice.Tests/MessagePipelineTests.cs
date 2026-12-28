@@ -152,7 +152,7 @@ public sealed class MessagePipelineTests : IDisposable {
     }
 
     [Fact]
-    public void ReceiverQueuesAreIndependentAndTimersCanBeStoppedRepeatedly() {
+    public async Task ReceiverQueuesAreIndependentAndTimersCanBeStoppedRepeatedly() {
         _routing.Manager.Load(_routing.Bundle with { EventTable = [_routing.Bundle.EventTable.First(e => e.EventType == EventType.MessageReceived)] });
         using var a = new PostReceiver(_env, _routing.Events, _routing.Match, _routing.Executor, _logger);
         using var b = new PostReceiver(_env, _routing.Events, _routing.Match, _routing.Executor, _logger);
@@ -170,9 +170,9 @@ public sealed class MessagePipelineTests : IDisposable {
         var second = TestMessages.Direct();
         a.Enqueue(first);
         b.Enqueue(second);
-        b.ProcessPending();
+        await b.ProcessPendingAsync();
         Assert.Same(second.Target, Assert.Single(_routing.Sender.Sent).Target);
-        a.ProcessPending();
+        await a.ProcessPendingAsync();
         Assert.Equal([second.Target, first.Target], _routing.Sender.Sent.Select(item => item.Target));
     }
 
@@ -270,7 +270,7 @@ public sealed class MessagePipelineTests : IDisposable {
     [Fact]
     public async Task HostRoutesInboundEventsInOrderAndExpandsRepliesBeforePlatformDelivery() {
         string config = Path.Combine(_temp.Root, "AppSetting.json");
-        File.WriteAllText(config, """{"ServerConfig":{"QQbot":true,"QQAppId":"1234567","KOOKbot":true}}""");
+        File.WriteAllText(config, """{"UserConfig":{"MaxThreadCount":1},"ServerConfig":{"QQbot":true,"QQAppId":"1234567","KOOKbot":true}}""");
         string deck = Directory.CreateDirectory(Path.Combine(_temp.Root, "File", "Deck")).FullName;
         File.WriteAllText(Path.Combine(deck, "AllDeck.json"), """{"fileType":"Deck","table":{"测试":["愚者"]}}""");
         var probe = new Probe();
@@ -285,25 +285,18 @@ public sealed class MessagePipelineTests : IDisposable {
         });
         var receiver = host.Services.GetRequiredService<PostReceiver>();
         var sender = host.Services.GetRequiredService<MessageSender>();
-        ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
-        ThreadPool.GetMaxThreads(out int maxWorkers, out int maxIo);
-        try {
-            await host.StartAsync();
-            // 保留宿主接好的真实回调，测试手动驱动队列，避免与定时器竞速。
-            receiver.Stop();
-            sender.Stop();
-            Assert.Empty(qq.Sent);
-            qq.OnReceived!(TestMessages.Direct("probe"));
-            kook.OnReceived!(new Message(new Connection("kook", Platform.Kook, "100"), DateTimeOffset.UtcNow,
-                "source", new Sender("1", "user"), ScopeChain.Single(new Scope(ScopeType.Channel, "22")),
-                "probe", "channel", "22"));
-            receiver.ProcessPending();
-            await sender.DrainOnceAsync(applyDelay: false);
-            await host.StopAsync();
-        } finally {
-            ThreadPool.SetMaxThreads(maxWorkers, maxIo);
-            ThreadPool.SetMinThreads(minWorkers, minIo);
-        }
+        await host.StartAsync();
+        // 保留宿主接好的真实回调，测试手动驱动队列，避免与定时器竞速。
+        receiver.Stop();
+        sender.Stop();
+        Assert.Empty(qq.Sent);
+        qq.OnReceived!(TestMessages.Direct("probe"));
+        kook.OnReceived!(new Message(new Connection("kook", Platform.Kook, "100"), DateTimeOffset.UtcNow,
+            "source", new Sender("1", "user"), ScopeChain.Single(new Scope(ScopeType.Channel, "22")),
+            "probe", "channel", "22"));
+        await receiver.ProcessPendingAsync();
+        await sender.DrainOnceAsync(applyDelay: false);
+        await host.StopAsync();
 
         Assert.Equal(["start", "Direct", "reply", "Channel", "reply"], probe.Calls);
         Assert.Equal(["ready", "牌面", "愚者"], qq.Sent.Select(reply => reply.Text));

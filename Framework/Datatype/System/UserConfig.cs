@@ -30,7 +30,7 @@ public class UserConfig {
     /// </summary>
     public int SendWakeDuration { get; set; } = 1000;
     /// <summary>
-    /// 线程池最大数量
+    /// 同时处理的上报数量上限，同一会话串行执行
     /// </summary>
     public int MaxThreadCount { get; set; } = 16;
 }
