@@ -142,7 +142,7 @@ public sealed class ShutdownTests {
     }
 
     [Fact]
-    public async Task ReceiverDropsPendingAndLateEventsWithoutCancellingActiveHandler() {
+    public async Task ReceiverDropsPendingAndLateEventsAndCancelsActiveHandler() {
         using var f = new RoutingFixture();
         using var receiver = new PostReceiver(EnvironmentForTest(), f.Events, f.Match, f.Executor, Logger);
         var handler = new Handler();
@@ -150,19 +150,126 @@ public sealed class ShutdownTests {
         f.Manager.Load(f.Source("probe", new MessageRule("probe", type, type.GetMethod("Handle")!, handler,
             1, ChatScope.Both, MessageMatchType.Exact, ["hold"])), handler);
         receiver.Enqueue(TestMessages.Group("hold"));
-        receiver.ProcessPending();
+        var pending = receiver.ProcessPendingAsync();
         await handler.Enter.Task.WaitAsync(Timeout);
         receiver.Enqueue(TestMessages.Group("hold"));
-        receiver.Dispose();
-        Assert.False(handler.Received.CanBeCanceled);
+        await receiver.ShutdownAsync().WaitAsync(Timeout);
+        await pending.WaitAsync(Timeout);
+        Assert.True(handler.Received.IsCancellationRequested);
         Assert.False(handler.Finished.Task.IsCompleted);
         receiver.Enqueue(TestMessages.Group("hold"));
-        receiver.ProcessPending();
+        await receiver.ProcessPendingAsync();
         Assert.Equal(1, handler.Calls);
         Assert.Contains(_logs, m => m.Contains("未处理 1"));
-        handler.Release.TrySetResult();
-        await handler.Finished.Task.WaitAsync(Timeout);
+
         Assert.Empty(f.Messages);
+    }
+
+    private sealed class DispatchProbe : IModuleActivator {
+        public readonly ConcurrentQueue<string> Calls = new();
+        public readonly TaskCompletionSource First = Signal(), Second = Signal(), Third = Signal();
+        public readonly TaskCompletionSource ReleaseFirst = Signal(), ReleaseSecond = Signal();
+        public CancellationToken FirstToken;
+        public object Resolve(IServiceProvider provider, Type type) => this;
+
+        public async Task Handle(Message message, CancellationToken token) {
+            Calls.Enqueue(message.Text);
+            switch (message.Text) {
+                case "sync":
+                    First.TrySetResult();
+                    ReleaseFirst.Task.Wait(token);
+                    break;
+                case "first":
+                    FirstToken = token;
+                    First.TrySetResult();
+                    await ReleaseFirst.Task;
+                    break;
+                case "second":
+                    Second.TrySetResult();
+                    await ReleaseSecond.Task;
+                    break;
+                case "third":
+                    Third.TrySetResult();
+                    break;
+                case "fail":
+                    await Task.Yield();
+                    throw new InvalidOperationException("dispatch probe failure");
+            }
+        }
+    }
+
+    private PostReceiver CreateReceiver(RoutingFixture f, DispatchProbe probe) {
+        var env = EnvironmentForTest();
+        env.Setting.UserConfig.MaxThreadCount = 2;
+        var type = typeof(DispatchProbe);
+        f.Manager.Load(f.Source("probe", new MessageRule("probe", type, type.GetMethod("Handle")!, probe,
+            1, ChatScope.Both, MessageMatchType.Exact, ["first", "second", "third", "fail", "last", "sync"])), probe);
+        return new PostReceiver(env, f.Events, f.Match, f.Executor, Logger);
+    }
+
+    [Fact]
+    public async Task SynchronousHandlerDoesNotBlockAnotherSession() {
+        using var f = new RoutingFixture();
+        var probe = new DispatchProbe();
+        using var receiver = CreateReceiver(f, probe);
+        receiver.Enqueue(TestMessages.Group("sync"));
+        var pending = Task.Run(receiver.ProcessPendingAsync);
+        try {
+            await probe.First.Task.WaitAsync(Timeout);
+            receiver.Enqueue(TestMessages.Direct("third"));
+            var next = Task.Run(receiver.ProcessPendingAsync);
+            await probe.Third.Task.WaitAsync(Timeout);
+            Assert.False(pending.IsCompleted);
+            probe.ReleaseFirst.TrySetResult();
+            await Task.WhenAll(pending, next).WaitAsync(Timeout);
+        } finally {
+            probe.ReleaseFirst.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task ReceiverLimitsSessionsAndRecoversAfterAsyncFailure() {
+        using var f = new RoutingFixture();
+        var probe = new DispatchProbe();
+        using var receiver = CreateReceiver(f, probe);
+        receiver.Enqueue(TestMessages.Group("first"));
+        receiver.Enqueue(TestMessages.Group("fail"));
+        receiver.Enqueue(TestMessages.Group("last"));
+        receiver.Enqueue(TestMessages.Group("second", "QQ"));
+        receiver.Enqueue(TestMessages.Direct("third"));
+        var drains = Enumerable.Range(0, 8).Select(_ => Task.Run(receiver.ProcessPendingAsync)).ToArray();
+        await Task.WhenAll(probe.First.Task, probe.Second.Task).WaitAsync(Timeout);
+        Assert.Equal(2, probe.Calls.Count);
+        probe.ReleaseSecond.SetResult();
+        await probe.Third.Task.WaitAsync(Timeout);
+        Assert.Equal(3, probe.Calls.Count);
+        probe.ReleaseFirst.SetResult();
+        await Task.WhenAll(drains).WaitAsync(Timeout);
+        Assert.Equal(["third", "fail", "last"], probe.Calls.Skip(2));
+        Assert.Contains(f.Messages, text => text.Contains("dispatch probe failure"));
+    }
+
+    [Fact]
+    public async Task RestartPreservesPendingOrderAndShutdownWaitsForUncooperativeHandler() {
+        using var f = new RoutingFixture();
+        var probe = new DispatchProbe();
+        using var receiver = CreateReceiver(f, probe);
+        receiver.Enqueue(TestMessages.Group("first"));
+        receiver.Enqueue(TestMessages.Group("second"));
+        var pending = receiver.ProcessPendingAsync();
+        await probe.First.Task.WaitAsync(Timeout);
+        receiver.Stop();
+        Assert.True(probe.FirstToken.IsCancellationRequested);
+        receiver.Start();
+        var restarted = receiver.ProcessPendingAsync();
+        Assert.Single(probe.Calls);
+        probe.ReleaseFirst.SetResult();
+        await probe.Second.Task.WaitAsync(Timeout);
+        var shutdown = receiver.ShutdownAsync();
+        Assert.False(shutdown.IsCompleted);
+        probe.ReleaseSecond.SetResult();
+        await Task.WhenAll(pending, restarted, shutdown).WaitAsync(Timeout);
+        Assert.Equal(["first", "second"], probe.Calls);
     }
 
     private sealed class SuspendedClient : IPlatformClient {
