@@ -39,7 +39,8 @@ public sealed class ShutdownTests {
             return AllowClose.Task;
         }
 
-        protected override Task SendCoreAsync(Reply reply, string account, CancellationToken token) => Task.CompletedTask;
+        protected override Task<SendResult> SendCoreAsync(Reply reply, string account, Action markDispatching, CancellationToken token) =>
+            Task.FromResult(SendResult.Sent("test"));
     }
 
     [Fact]
@@ -280,10 +281,11 @@ public sealed class ShutdownTests {
         public ValueTask StartAsync(Action<Post> onReceived, CancellationToken cancellationToken = default) =>
             ValueTask.CompletedTask;
 
-        public async ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default) {
+        public async ValueTask<SendResult> SendAsync(Reply reply, CancellationToken cancellationToken = default) {
             Sends++;
             Enter.TrySetResult();
             await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
+            return SendResult.Sent("unreachable");
         }
     }
 

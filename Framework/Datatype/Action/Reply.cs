@@ -66,4 +66,7 @@ public sealed record Reply : BotAction {
         ArgumentNullException.ThrowIfNull(feature);
         (_featureTable ??= [])[typeof(T)] = feature;
     }
+
+    internal bool HasFeature(Func<Type, bool> predicate) =>
+        _featureTable?.Keys.Any(predicate) == true;
 }

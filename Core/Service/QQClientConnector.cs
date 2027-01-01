@@ -20,9 +20,58 @@ internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : Pla
             } || error?.Message is "Processing SelfUser failed" or "Processing Guilds failed";
         return (fatal, cause switch {
             QQBot.Net.WebSocketClosedException socket => $"QQ WebSocket {socket.CloseCode}",
+            QQBot.Net.RateLimitedException => "QQ 请求触发限流",
             QQBot.Net.HttpException http => $"HTTP {(int)http.HttpCode} QQ {http.ErrorCode} {http.QQBotCode}",
             _ => DescribeCommon(cause)
         });
+    }
+
+    internal static bool IsRateLimitCode(QQBot.QQBotErrorCode? code) => code is
+        QQBot.QQBotErrorCode.ChannelHitWriteRateLimit or
+        QQBot.QQBotErrorCode.MessageLimitExceeded or
+        QQBot.QQBotErrorCode.SubChannelActiveMessageLimit or
+        QQBot.QQBotErrorCode.ActiveMessagePushExceedsSubChannelLimit or
+        QQBot.QQBotErrorCode.PrivateMessageActiveLimit or
+        QQBot.QQBotErrorCode.PrivateMessageTotalLimit or
+        QQBot.QQBotErrorCode.PostFrequencyLimitExceeded or
+        QQBot.QQBotErrorCode.RateLimitFailed or
+        QQBot.QQBotErrorCode.RateLimited or
+        QQBot.QQBotErrorCode.EmojiReactionRateLimited or
+        QQBot.QQBotErrorCode.SecurityHitMessageRateLimited or
+        QQBot.QQBotErrorCode.TriggeredChannelRateLimit;
+
+    internal static bool IsServerTransientCode(QQBot.QQBotErrorCode? code) => code is
+        QQBot.QQBotErrorCode.RpcServiceCallFailed or
+        QQBot.QQBotErrorCode.ChannelSystemError or
+        QQBot.QQBotErrorCode.DownstreamCallFailed or
+        QQBot.QQBotErrorCode.RpcCallFailed or
+        QQBot.QQBotErrorCode.InternalServerError or
+        QQBot.QQBotErrorCode.InternalSystemError;
+
+    internal static SendResult ClassifyHttpSendException(QQBot.Net.HttpException http, bool dispatched) {
+        string summary = $"HTTP {(int)http.HttpCode} QQ {http.ErrorCode} {http.QQBotCode}";
+        if (http.HttpCode == System.Net.HttpStatusCode.TooManyRequests || IsRateLimitCode(http.QQBotCode))
+            return SendResult.RateLimited(summary);
+        if ((int)http.HttpCode >= 500 || IsServerTransientCode(http.QQBotCode))
+            return dispatched ? SendResult.Unknown($"{summary}，结果未知") : SendResult.TransientFailure(summary);
+        if ((int)http.HttpCode is >= 400 and < 500 || http.ErrorCode != null || http.QQBotCode != null)
+            return SendResult.Rejected(summary);
+        return dispatched ? SendResult.Unknown($"{summary}，结果未知") : SendResult.TransientFailure(summary);
+    }
+
+    protected override SendResult ClassifySendException(Exception error, bool dispatched) {
+        var cause = error.GetBaseException();
+        return cause switch {
+            QQBot.Net.RateLimitedException => SendResult.RateLimited("QQ 请求触发限流"),
+            QQBot.Net.WebSocketClosedException socket => dispatched
+                ? SendResult.Unknown($"QQ WebSocket {socket.CloseCode}，结果未知")
+                : SendResult.Disconnected($"QQ WebSocket {socket.CloseCode}"),
+            QQBot.WebSocket.GatewayReconnectException => dispatched
+                ? SendResult.Unknown("QQ 连接重连中，结果未知")
+                : SendResult.Disconnected("QQ 连接重连中"),
+            QQBot.Net.HttpException http => ClassifyHttpSendException(http, dispatched),
+            _ => ClassifyCommonSendException(cause, dispatched)
+        };
     }
 
     protected override async Task ConnectAsync(CancellationToken token) {
@@ -68,32 +117,71 @@ internal sealed class QQClientConnector(RuntimeEnv env, IRumLogger logger) : Pla
         return Task.CompletedTask;
     }
 
-    protected override async Task SendCoreAsync(Reply reply, string account, CancellationToken token) {
-        if (reply.Link is not { } origin || reply.Target != origin.Target ||
+    private static bool IsQQSdkType(Type type) =>
+        type.Namespace is "QQBot" || type.Namespace?.StartsWith("QQBot.", StringComparison.Ordinal) == true;
+
+    private static bool ContainsControlTag(string text) =>
+        text.Contains("<@", StringComparison.Ordinal) ||
+        text.Contains("<#", StringComparison.Ordinal) ||
+        text.Contains("<qqbot-", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("@everyone", StringComparison.OrdinalIgnoreCase);
+
+    protected override async Task<SendResult> SendCoreAsync(Reply reply, string account, Action markDispatching, CancellationToken token) {
+        if (reply.HasFeature(IsQQSdkType))
+            return SendResult.Rejected("QQ 富媒体及 SDK 扩展载荷未开放");
+        var target = reply.Target!;
+        if (target.EndpointType is not ("group" or "private") || string.IsNullOrWhiteSpace(target.Address))
+            return SendResult.Rejected("无效的 QQ 发送目标");
+        if (reply.Link is not { } origin || target != origin.Target ||
             origin.AccountId != account || !_sources.TryGetValue(origin, out var passive))
-            throw new SendRejectedException("QQ 需要同会话的原始消息");
-        if (reply.Text!.Contains("<@", StringComparison.Ordinal) || reply.Text.Contains("<qqbot-", StringComparison.OrdinalIgnoreCase))
-            throw new SendRejectedException("QQ 文本含控制标记");
-        await passive.SendAsync(reply, token);
+            return SendResult.Rejected("QQ 需要同会话的原始消息");
+        if (ContainsControlTag(reply.Text!))
+            return SendResult.Rejected("QQ 文本含控制标记");
+        return await passive.SendAsync(reply, RequestTimeoutMs, markDispatching, token);
     }
 
     private sealed class PassiveReply(SocketUserMessage source, int remaining) {
         private readonly SemaphoreSlim _gate = new(1, 1);
 
-        internal async Task SendAsync(Reply reply, CancellationToken token) {
+        internal async Task<SendResult> SendAsync(Reply reply, int timeoutMs, Action markDispatching, CancellationToken token) {
             if (reply.QuoteId != null && (reply.QuoteId != source.Id || source.ReplyReference == null))
-                throw new SendRejectedException("QQ 无法引用指定消息");
+                return SendResult.Rejected("QQ 无法引用指定消息");
             await _gate.WaitAsync(token);
             try {
                 if (source.Timestamp <= DateTimeOffset.UtcNow.AddHours(-1) || remaining <= 0)
-                    throw new SendRejectedException("QQ 被动回复已过期或额度不足");
+                    return SendResult.Rejected("QQ 被动回复已过期或额度不足");
                 remaining--;
-                var sent = await source.Channel.SendMessageAsync(reply.Text, passiveSource: source,
-                    messageReference: reply.QuoteId == null ? null : source.ReplyReference,
-                    options: new QQBot.RequestOptions {
-                        RetryMode = QQBot.RetryMode.AlwaysFail, CancellationToken = token, Timeout = 10000
-                    });
-                if (string.IsNullOrWhiteSpace(sent?.Id)) throw new InvalidDataException("QQ 未返回消息 ID");
+                using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                bool rateLimited = false;
+                TimeSpan? retryAfter = null;
+                var options = new QQBot.RequestOptions {
+                    RetryMode = QQBot.RetryMode.AlwaysFail,
+                    CancellationToken = requestCts.Token,
+                    Timeout = timeoutMs,
+                    RatelimitCallback = info => {
+                        Volatile.Write(ref rateLimited, true);
+                        if (info.ResetAfter is { } wait && wait > TimeSpan.Zero)
+                            retryAfter = wait;
+                        requestCts.Cancel();
+                        return Task.CompletedTask;
+                    }
+                };
+                markDispatching();
+                QQBot.IUserMessage? sent;
+                try {
+                    sent = await source.Channel.SendMessageAsync(reply.Text, passiveSource: source,
+                        messageReference: reply.QuoteId == null ? null : source.ReplyReference,
+                        options: options);
+                } catch (QQBot.Net.RateLimitedException) {
+                    remaining++;
+                    throw new SendRateLimitedException("QQ 请求触发限流", retryAfter);
+                } catch (Exception ex) when (ex is TimeoutException or OperationCanceledException &&
+                                             !token.IsCancellationRequested && Volatile.Read(ref rateLimited)) {
+                    throw new SendRateLimitedException("QQ 请求触发限流", retryAfter);
+                }
+                return string.IsNullOrWhiteSpace(sent?.Id)
+                    ? SendResult.Unknown("QQ 未返回消息 ID")
+                    : SendResult.Sent(sent.Id);
             } finally {
                 _gate.Release();
             }

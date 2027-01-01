@@ -128,16 +128,17 @@ public sealed class MessageSender(
         }
     }
 
-    /// <summary>按队列顺序发送，上一轮尚未结束时跳过本轮。</summary>
-    internal async ValueTask DrainOnceAsync(bool applyDelay = true, CancellationToken cancellationToken = default) {
+    /// <summary>按队列顺序发送，上一轮尚未结束时跳过本轮，返回本轮实际处理项的发送结果。</summary>
+    internal async ValueTask<IReadOnlyList<SendResult>> DrainOnceAsync(bool applyDelay = true, CancellationToken cancellationToken = default) {
         if (Interlocked.CompareExchange(ref _isSending, 1, 0) != 0)
-            return;
+            return [];
 
+        var results = new List<SendResult>();
         try {
             CancellationToken shutdown;
             lock (_gate) {
                 if (_stopping != null || _replyQueue.IsEmpty)
-                    return;
+                    return results;
                 shutdown = _shutdown.Token;
             }
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown);
@@ -164,21 +165,31 @@ public sealed class MessageSender(
                 var target = reply.Target!;
                 try {
                     if (!_clientTable.TryGetValue(target.ConnectionId, out var client) ||
-                        client.Platform != target.Platform || !client.IsEnabled) {
-                        logger.Warn("MessageSender", $"连接 {target.ConnectionId} 未注册、平台不匹配或未启用，跳过发送");
+                        client.Platform != target.Platform) {
+                        var reason = $"连接 {target.ConnectionId} 未注册或平台不匹配";
+                        logger.Warn("MessageSender", $"{reason}，跳过发送");
+                        results.Add(SendResult.Rejected(reason));
+                        continue;
+                    }
+                    if (!client.IsEnabled) {
+                        var reason = $"连接 {target.ConnectionId} 未启用";
+                        logger.Warn("MessageSender", $"{reason}，跳过发送");
+                        results.Add(SendResult.Disconnected(reason));
                         continue;
                     }
                     cancellationToken.ThrowIfCancellationRequested();
-                    await client.SendAsync(reply, cancellationToken);
+                    results.Add(await client.SendAsync(reply, cancellationToken));
                 } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                     throw;
                 } catch (Exception ex) {
                     logger.Error(ex, $"向连接 {target.ConnectionId} 发送失败");
+                    results.Add(SendResult.Unknown(ex.GetType().Name));
                 } finally {
                     lock (_gate)
                         _inFlight = false;
                 }
             }
+            return results;
         } finally {
             Volatile.Write(ref _isSending, 0);
         }

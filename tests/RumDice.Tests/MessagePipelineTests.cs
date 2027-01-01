@@ -78,19 +78,35 @@ public sealed class MessagePipelineTests : IDisposable {
     public async Task MissingDisabledAndFailingPlatformsDoNotBlockSubsequentSends() {
         var disabled = new RecordingPlatformClient(Platform.Kook, false);
         var qq = new RecordingPlatformClient(Platform.QQ) {
-            BeforeSend = reply => reply.Text == "fail"
-                ? ValueTask.FromException(new IOException("send failed"))
-                : ValueTask.CompletedTask
+            OnSend = reply => reply.Text switch {
+                "fail" => ValueTask.FromException<SendResult>(new IOException("send failed")),
+                "reject" => ValueTask.FromResult(SendResult.Rejected("目标拒绝")),
+                "throttle" => ValueTask.FromResult(SendResult.RateLimited("触发限流", TimeSpan.FromSeconds(2))),
+                _ => ValueTask.FromResult(SendResult.Sent("msg-ok"))
+            }
         };
+
         using var sender = CreateSender(qq, disabled);
         await sender.SendMessageAsync([
             TestMessages.ToGroup("absent", "missing"),
             new Reply { Text = "off", Target = new Target(Platform.Kook, "kook", "channel", "22") },
             TestMessages.ToGroup("fail"),
+            TestMessages.ToGroup("reject"),
+            TestMessages.ToGroup("throttle"),
             TestMessages.ToGroup("ok")
         ]);
-        await sender.DrainOnceAsync(applyDelay: false);
+        var results = await sender.DrainOnceAsync(applyDelay: false);
         Assert.Equal(["Warn", "Warn", "Error"], _diagnostics);
+        Assert.Equal([
+            SendStatusType.Rejected,
+            SendStatusType.Disconnected,
+            SendStatusType.Unknown,
+            SendStatusType.Rejected,
+            SendStatusType.RateLimited,
+            SendStatusType.Sent
+        ], results.Select(r => r.Status));
+        Assert.Equal(TimeSpan.FromSeconds(2), results[4].RetryAfter);
+        Assert.Equal("msg-ok", results[5].MessageId);
         Assert.Empty(disabled.Sent);
         Assert.Equal("ok", Assert.Single(qq.Sent).Text);
     }

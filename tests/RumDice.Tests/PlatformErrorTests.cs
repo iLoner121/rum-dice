@@ -41,4 +41,34 @@ public sealed class PlatformErrorTests {
         Assert.Equal((true, "InvalidOperationException"), QQClientConnector.ClassifyError(error));
         Assert.Equal((true, "InvalidOperationException"), KookClientConnector.ClassifyError(error));
     }
+
+    [Fact]
+    public void SdkRateLimitedExceptionsAreNotMisclassifiedAsUnknownTimeouts() {
+        var qqRate = new QQBot.Net.RateLimitedException(InterfaceStub.Create<QQBot.Net.IRequest>((_, _) => null));
+        var kookRate = new Kook.Net.RateLimitedException(InterfaceStub.Create<Kook.Net.IRequest>((_, _) => null));
+        Assert.Equal((false, "QQ 请求触发限流"), QQClientConnector.ClassifyError(qqRate));
+        Assert.Equal((false, "KOOK 请求触发限流"), KookClientConnector.ClassifyError(kookRate));
+    }
+
+    [Fact]
+    public void HttpSendClassificationSeparatesRateLimitRejectionTransientAndUnknown() {
+        var qqReq = InterfaceStub.Create<QQBot.Net.IRequest>((_, _) => null);
+        var kookReq = InterfaceStub.Create<Kook.Net.IRequest>((_, _) => null);
+
+        var qq429 = new QQBot.Net.HttpException(HttpStatusCode.OK, qqReq, QQBot.QQBotErrorCode.ChannelHitWriteRateLimit, "secret");
+        Assert.Equal(RumDice.Framework.SendStatusType.RateLimited, QQClientConnector.ClassifyHttpSendException(qq429, true).Status);
+
+        var qqReject = new QQBot.Net.HttpException(HttpStatusCode.OK, qqReq, QQBot.QQBotErrorCode.SendMessageError, "secret", 40034106, "trace");
+        var qqRejectResult = QQClientConnector.ClassifyHttpSendException(qqReject, true);
+        Assert.Equal(RumDice.Framework.SendStatusType.Rejected, qqRejectResult.Status);
+        Assert.DoesNotContain("secret", qqRejectResult.Reason);
+        Assert.DoesNotContain("trace", qqRejectResult.Reason);
+
+        var kook200Err = new Kook.Net.HttpException(HttpStatusCode.OK, kookReq, Kook.KookErrorCode.GeneralError, "secret", []);
+        Assert.Equal(RumDice.Framework.SendStatusType.Rejected, KookClientConnector.ClassifyHttpSendException(kook200Err, false).Status);
+
+        var kook503 = new Kook.Net.HttpException(HttpStatusCode.ServiceUnavailable, kookReq, null, "secret", []);
+        Assert.Equal(RumDice.Framework.SendStatusType.TransientFailure, KookClientConnector.ClassifyHttpSendException(kook503, false).Status);
+        Assert.Equal(RumDice.Framework.SendStatusType.Unknown, KookClientConnector.ClassifyHttpSendException(kook503, true).Status);
+    }
 }
