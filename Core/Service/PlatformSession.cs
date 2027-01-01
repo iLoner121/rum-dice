@@ -28,9 +28,13 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
     public abstract bool IsEnabled { get; }
     internal Task FirstReady => _ready.Task;
     internal Task Failure => _failed.Task;
+    internal TimeSpan SendTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    protected int RequestTimeoutMs => (int)Math.Clamp(Math.Ceiling(SendTimeout.TotalMilliseconds), 50, int.MaxValue);
     protected abstract Task ConnectAsync(CancellationToken token);
     protected abstract Task CloseAsync();
-    protected abstract Task SendCoreAsync(Reply reply, string account, CancellationToken token);
+    protected abstract Task<SendResult> SendCoreAsync(Reply reply, string account, Action markDispatching, CancellationToken token);
+    protected virtual SendResult ClassifySendException(Exception error, bool dispatched) =>
+        ClassifyCommonSendException(error.GetBaseException(), dispatched);
 
     public ValueTask StartAsync(Action<Post> onReceived, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
@@ -114,33 +118,72 @@ internal abstract class PlatformSession(RuntimeEnv env, IRumLogger logger,
         }
     }
 
-    public async ValueTask SendAsync(Reply reply, CancellationToken cancellationToken = default) {
+    public async ValueTask<SendResult> SendAsync(Reply reply, CancellationToken cancellationToken = default) {
+        ArgumentNullException.ThrowIfNull(reply);
         cancellationToken.ThrowIfCancellationRequested();
+        if (reply.Target is null || reply.Target.Platform != Platform || reply.Target.ConnectionId != ConnectionId)
+            return WarnAndReturn(SendResult.Rejected("无效的回复目标"));
+        if (string.IsNullOrWhiteSpace(reply.Text))
+            return WarnAndReturn(SendResult.Rejected("回复文本为空"));
+
         string account;
         lock (_gate) {
             if (!_online || _account == null || _shutdown.IsCancellationRequested)
-                throw new InvalidOperationException("平台未就绪");
+                return WarnAndReturn(SendResult.Disconnected("平台未就绪"));
             account = _account;
         }
-        if (reply.Target?.Platform != Platform || reply.Target.ConnectionId != ConnectionId || reply.Text == null ||
-            (reply.Link is { } origin && (origin.AccountId != account || origin.Target != reply.Target)))
-            throw new ArgumentException("无效的回复目标或内容");
+        if (reply.Link is { } origin && (origin.AccountId != account || origin.Target != reply.Target))
+            return WarnAndReturn(SendResult.Rejected("回复来源与当前连接或目标不匹配"));
+
+        bool dispatched = false;
+        void MarkDispatching() => Volatile.Write(ref dispatched, true);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Shutdown);
-        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        deadline.CancelAfter(SendTimeout);
         try {
-            await SendCoreAsync(reply, account, deadline.Token).WaitAsync(deadline.Token);
+            var result = await SendCoreAsync(reply, account, MarkDispatching, deadline.Token).WaitAsync(deadline.Token);
+            return result.Status == SendStatusType.Sent ? result : WarnAndReturn(result);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            if (Volatile.Read(ref dispatched))
+                Logger.Warn(ConnectionId, "发送失败 [Unknown] 发送中取消，结果未知");
             throw new OperationCanceledException(cancellationToken);
         } catch (Exception ex) {
-            var reason = ex is SendRejectedException ? ex.Message : classifyError(ex).Description;
-            Logger.Warn(ConnectionId, $"发送失败 {reason}");
-            // SDK 异常可能包含请求体、令牌和消息全文，不传递原异常。
-            throw new InvalidOperationException($"平台发信失败 {reason}");
+            bool isDispatched = Volatile.Read(ref dispatched);
+            SendResult failure = ex switch {
+                SendRejectedException rejected => SendResult.Rejected(rejected.Message),
+                SendRateLimitedException throttled => SendResult.RateLimited(throttled.Message, throttled.RetryAfter),
+                OperationCanceledException when _shutdown.IsCancellationRequested => isDispatched
+                    ? SendResult.Unknown("平台关闭，发送结果未知")
+                    : SendResult.Disconnected("平台已关闭"),
+                _ => ClassifySendException(ex, isDispatched)
+            };
+            return WarnAndReturn(failure);
         }
     }
 
-    // 仅用于连接器自己的固定拒绝原因，不得携带请求值或 SDK 异常文本。
+    private SendResult WarnAndReturn(SendResult result) {
+        var suffix = result.RetryAfter is { } wait ? $" retry_after={wait.TotalSeconds:0.###}s" : string.Empty;
+        Logger.Warn(ConnectionId, $"发送失败 [{result.Status}] {result.Reason}{suffix}");
+        return result;
+    }
+
+    // 仅用于连接器自己的固定拒绝或限流原因，不得携带请求值或 SDK 异常文本。
     protected sealed class SendRejectedException(string reason) : Exception(reason);
+
+    protected sealed class SendRateLimitedException(string reason, TimeSpan? retryAfter = null) : Exception(reason) {
+        public TimeSpan? RetryAfter { get; } = retryAfter;
+    }
+
+    protected static SendResult ClassifyCommonSendException(Exception? cause, bool dispatched) => cause switch {
+        OperationCanceledException or TimeoutException => dispatched
+            ? SendResult.Unknown("发送超时，结果未知")
+            : SendResult.TransientFailure("发信前请求超时"),
+        HttpRequestException or IOException or System.Net.Sockets.SocketException => dispatched
+            ? SendResult.Unknown($"{cause.GetType().Name}，结果未知")
+            : SendResult.TransientFailure(cause.GetType().Name),
+        _ => dispatched
+            ? SendResult.Unknown($"{cause?.GetType().Name ?? "Exception"}，结果未知")
+            : SendResult.TransientFailure(cause?.GetType().Name ?? "Exception")
+    };
 
     protected static string DescribeCommon(Exception? error) => error switch {
         OperationCanceledException or TimeoutException => "超时或取消，结果未知",
